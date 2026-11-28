@@ -17,6 +17,21 @@ const CHOICE_KEY = {
 
 const OPTION_ORDER = ['mix', 'economic', 'environmental', 'current'];
 
+const MODEL_CROP: Record<string, string> = {
+  common_vetch: 'vetch',
+  durum_wheat: 'wheat_durum',
+  soft_wheat: 'wheat_soft',
+  clover: 'alfalfa',
+};
+
+function humanCrop(id: string): string {
+  return id
+    .split('_')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
 function roleKey(type: string): MessageKey | null {
   if (type === 'mix') return 'prediction.kind.balanced';
   if (type === 'economic') return 'prediction.kind.financial';
@@ -65,7 +80,8 @@ export const PredictionResultsView: React.FC<{ results: PredictionResults | null
   const cropById = useMemo(() => new Map(crops.map((crop) => [crop.id, crop])), [crops]);
   const label = (id: string | null | undefined) => {
     if (!id) return t('prediction.noCrop');
-    return cropName(cropById.get(id), language, id);
+    const crop = cropById.get(id) ?? cropById.get(MODEL_CROP[id] ?? '');
+    return cropName(crop, language, humanCrop(id));
   };
 
   const options = ordered((results?.options ?? []).filter((option) => option && typeof option.type === 'string'));
@@ -77,7 +93,7 @@ export const PredictionResultsView: React.FC<{ results: PredictionResults | null
         value: results.confidence_pct.toLocaleString(locale, { maximumFractionDigits: 1 }),
       })
     : '';
-  const context = [season, confidence].filter(Boolean).join(' · ');
+  const context = [season, confidence].filter(Boolean);
 
   if (!options.length) {
     return (
@@ -96,7 +112,17 @@ export const PredictionResultsView: React.FC<{ results: PredictionResults | null
 
   return (
     <div className="space-y-4">
-      {context && <p className="text-sm text-cf-muted leading-relaxed">{context}</p>}
+      {context.length > 0 && (
+        <div className="space-y-1">
+          {season && <p className="text-sm text-cf-muted leading-relaxed">{season}</p>}
+          {confidence && (
+            <p className="text-sm text-cf-text leading-relaxed">
+              <span className="font-medium">{confidence}</span>
+              <span className="block text-cf-muted">{t('prediction.detail.hint.confidence')}</span>
+            </p>
+          )}
+        </div>
+      )}
       {lead && (
         <article className="cf-glass-box rounded-2xl p-3 sm:p-4">
           <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">
@@ -143,26 +169,27 @@ const Metrics: React.FC<{ option: PredictionOption; prominent?: boolean }> = ({ 
   const money = option.economics_eur_ha ?? {};
   const water = option.water ?? {};
   const rows = [
-    metric(t('prediction.detail.score.overall'), score(scores.overall, locale, t)),
-    metric(t('prediction.detail.moneyKey.margin_eur_ha'), moneyValue(money.margin_eur_ha, locale, t)),
-    metric(t('prediction.detail.waterKey.gross_m3_ha'), waterValue(water.gross_m3_ha, locale, t)),
-    metric(t('prediction.detail.moneyKey.yield_kg_ha'), yieldValue(money.yield_kg_ha, locale, t)),
+    metric(t('prediction.detail.score.overall'), t('prediction.detail.hint.overall'), score(scores.overall, locale, t)),
+    metric(t('prediction.detail.moneyKey.margin_eur_ha'), t('prediction.detail.hint.margin'), moneyValue(money.margin_eur_ha, locale, t)),
+    metric(t('prediction.detail.waterKey.gross_m3_ha'), t('prediction.detail.hint.water'), waterValue(water.gross_m3_ha, locale, t)),
+    metric(t('prediction.detail.moneyKey.yield_kg_ha'), t('prediction.detail.hint.yield'), yieldValue(money.yield_kg_ha, locale, t)),
   ].filter((row) => row.value);
   if (!rows.length) return null;
   return (
     <dl className={`grid grid-cols-2 gap-x-4 gap-y-3 ${prominent ? 'sm:grid-cols-4' : 'sm:grid-cols-4'}`}>
       {rows.map((row) => (
         <div key={row.label}>
-          <dt className="text-xs text-cf-muted">{row.label}</dt>
+          <dt className="text-xs font-medium text-cf-text">{row.label}</dt>
           <dd className={`${prominent ? 'text-base' : 'text-sm'} font-medium text-cf-text`}>{row.value}</dd>
+          <dd className="text-xs text-cf-muted leading-snug mt-0.5">{row.hint}</dd>
         </div>
       ))}
     </dl>
   );
 };
 
-function metric(label: string, value: string): { label: string; value: string } {
-  return { label, value };
+function metric(label: string, hint: string, value: string): { label: string; hint: string; value: string } {
+  return { label, hint, value };
 }
 
 function asNumber(value: unknown): number | null {

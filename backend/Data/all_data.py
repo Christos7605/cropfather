@@ -171,6 +171,9 @@ def run(entry, source, raw_dir):
         return None
     out = raw_dir / entry["name"]
     cmd = [sys.executable, str(script), "--source", str(source), "--out", str(out), *entry["args"]]
+    prefix = os.environ.get("PROGRESS_PREFIX", "").strip()
+    if prefix:
+        print(f"@step {prefix}.{entry['name']}", flush=True)
     print(f"\n{'=' * 80}\n>> {entry['name']}: {' '.join(cmd[1:])}\n{'=' * 80}", flush=True)
     shutil.rmtree(out, ignore_errors=True)                          # no leftovers from an earlier run
     rc = run_watched(entry["name"], cmd, script.parent)               # output is shown live

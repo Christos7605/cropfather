@@ -29,6 +29,12 @@ __pycache__/
 /credentials
 /backend/predictor/salinity/extra_features_cache/
 
+# Downloaded field data and NASA caches. Regenerated on each machine.
+/backend/predictor/field_data/
+/backend/Data/rain/gpm_cache/
+/backend/Data/evapotranspiration/modis_cache/
+/backend/Data/weather_cache/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

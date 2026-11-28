@@ -27,10 +27,12 @@ Folder layout:
           raw/<year>/<script>/  CSVs of rain, temperature, ET for each past season
           request.json          which field / end date / settings the saved data belongs to
 
-Reuse: nothing is downloaded twice.
-  - Same field, same end date, same settings, field_data.csv there -> it is loaded, nothing runs.
-  - Otherwise every script whose CSV is already in raw/ is reused and only the missing ones run
-    (e.g. a script that failed last time, or a new season window after the end date changed).
+Reuse: a download that produced numbers is kept. The farmer is not asked.
+  - Same field, same end date, same settings, and every script saved its numbers
+    -> field_data.csv is loaded and nothing runs.
+  - A script that failed, or wrote a file with no numbers, is run again. Scripts that
+    already have numbers are loaded from raw/ (a failed season is not frozen into the row).
+  - Same field, a later end date -> raw/ stays, and only windows that are not saved run.
   - A DIFFERENT field (other points) -> the old raw/ data is deleted first, so fields never mix.
   - refresh=True / --refresh -> everything is collected again.
 """
@@ -122,6 +124,12 @@ RENAME = {"rain_annual_rain_mm": "rain_annual_mm"}
 # ================================================================================================
 
 
+def emit(step_id, detail=None):
+    """One progress line for the worker. The page shows this step, not a timer."""
+    extra = f"|{detail}" if detail else ""
+    print(f"@step {step_id}{extra}", flush=True)
+
+
 def add_months(d, months):
     """d + months, clipped to the last day of the month (Jan 31 + 1 month = Feb 28/29)."""
     m = d.month - 1 + months
@@ -142,14 +150,52 @@ def write_source(path, points, day):
                                 "start": day.isoformat(), "end": day.isoformat()}, indent=2), encoding="utf-8")
 
 
-def run_scripts(scripts, source, raw_dir, days=None):
+def script_ready(folder, entry):
+    """True when this script's files are on disk and the columns we keep have a number."""
+    folder = Path(folder)
+    for name, spec in entry["csvs"].items():
+        path = folder / name
+        cols = spec.get("copy") or []
+        if not path.exists() or not cols:
+            return False
+        try:
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+        except OSError:
+            return False
+        if not any(str(row.get(col) or "").strip() for row in rows for col in cols):
+            return False
+    return True
+
+
+def missing_scripts(out_dir, end):
+    """Scripts that still have no numbers, for this end date's static data and season windows."""
+    end_day = date.fromisoformat(end) if isinstance(end, str) else end
+    missing = []
+    static = out_dir / "raw" / "static"
+    for entry in STATIC_SCRIPTS:
+        if not script_ready(static / entry["name"], entry):
+            missing.append(entry["name"])
+    for start, stop in season_windows(end_day):
+        raw = out_dir / "raw" / f"{start}_{stop}"
+        label = f"{start.isoformat()}..{stop.isoformat()}"
+        for entry in CLIMATE_SCRIPTS:
+            if not script_ready(raw / entry["name"], entry):
+                missing.append(f"{entry['name']} {label}")
+    return missing
+
+
+def run_scripts(scripts, source, raw_dir, days=None, detail=None):
     """Run the scripts for one source.json and return the merged values {column: text}.
-    A script whose CSVs are already in raw_dir is not run again: its saved CSVs are used."""
+    A script whose saved files already contain numbers is not run again."""
     sites, monthly = {"site1": {}}, {}
     for entry in scripts:
         entry = {**entry, "args": [a.replace("{days}", str(days)) for a in entry["args"]]}
         saved = Path(raw_dir) / entry["name"]
-        if all((saved / name).exists() for name in entry["csvs"]):
+        cached = script_ready(saved, entry)
+        note = f"{detail} saved" if cached and detail else ("saved" if cached else detail)
+        emit(f"predict.{entry['name']}", note)
+        if cached:
             print(f"   {entry['name']}: already collected - loaded from {saved}")
             folder = saved
         else:
@@ -230,6 +276,10 @@ def _load_saved(out_dir, request, refresh):
         result.unlink(missing_ok=True)
         return None
     if old == request and result.exists():
+        missing = missing_scripts(out_dir, request["end"])
+        if missing:
+            print("Saved row left these out, collecting them now: " + ", ".join(missing))
+            return None
         with open(result, newline="", encoding="utf-8") as fh:
             rows = list(csv.DictReader(fh))
         if rows:
@@ -239,13 +289,16 @@ def _load_saved(out_dir, request, refresh):
 
 def get_field_data(points, end, out_dir=OUT_DIR, refresh=False):
     """Data for one field as a dict (also saved as field_data.csv).
-    Loads the saved data when it is for the same field and end date; refresh=True collects it again."""
+    Loads the saved row when it is for the same field and end date and every script has numbers.
+    A missing or empty script is collected again; the ones already saved are kept.
+    refresh=True collects everything again."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     end_day = date.fromisoformat(end)
     request = _request(points, end)
     saved = _load_saved(out_dir, request, refresh)
     if saved is not None:
+        emit("predict.saved")
         print(f"All data for this field and end date already collected - loaded {out_dir / 'field_data.csv'}")
         return saved
     row = {"centre_lon": round(sum(p[0] for p in points) / len(points), 6),
@@ -266,13 +319,18 @@ def get_field_data(points, end, out_dir=OUT_DIR, refresh=False):
         raw.mkdir(parents=True, exist_ok=True)
         write_source(raw / "source.json", points, stop)
         print(f"\n######## season {start} .. {stop} ########")
-        per_year.append(run_scripts(CLIMATE_SCRIPTS, raw / "source.json", raw, days=(stop - start).days + 1))
+        per_year.append(run_scripts(
+            CLIMATE_SCRIPTS, raw / "source.json", raw,
+            days=(stop - start).days + 1,
+            detail=f"{start.isoformat()}..{stop.isoformat()}",
+        ))
 
     # mean over the years that have a value
     for col in dict.fromkeys(c for year in per_year for c in year):
         vals = [_value(year.get(col)) for year in per_year]
         nums = [v for v in vals if isinstance(v, float)]
         row[RENAME.get(col, col)] = round(statistics.fmean(nums), 2) if nums else ""
+    emit("predict.months")
     row.update(monthly_temperatures(row["centre_lat"], row["centre_lon"], windows))
     row["climate_window"] = f"{windows[0][0]:%m-%d}..{windows[0][1]:%m-%d}"
     row["climate_years"] = " ".join(f"{s.year}/{e.year}" if s.year != e.year else str(s.year)

@@ -93,6 +93,17 @@ export interface PredictionResults {
   notes?: string[] | null;
 }
 
+export interface PredictionStep {
+  id: string;
+  detail?: string | null;
+}
+
+/** Steps the worker has actually reached. done are finished; current is the one running. */
+export interface PredictionProgress {
+  done?: PredictionStep[] | null;
+  current?: PredictionStep | null;
+}
+
 export interface PredictionRun {
   id: string;
   status: PredictionStatus;
@@ -101,6 +112,7 @@ export interface PredictionRun {
   observed_on: string | null;
   error: string | null;
   results: PredictionResults | null;
+  progress: PredictionProgress | null;
   created_at: string;
 }
 
@@ -116,11 +128,13 @@ export async function startPredictionRun(fieldId: string, via: PredictionVia): P
 }
 
 export async function loadPredictionRun(runId: string): Promise<PredictionRun | null> {
-  const { data, error } = await supabase
-    .from('prediction_runs')
-    .select('id, status, via, vegetated, observed_on, error, results, created_at')
-    .eq('id', runId)
-    .maybeSingle();
+  const withProgress = 'id, status, via, vegetated, observed_on, error, results, progress, created_at';
+  const legacy = 'id, status, via, vegetated, observed_on, error, results, created_at';
+  let { data, error } = await supabase.from('prediction_runs').select(withProgress).eq('id', runId).maybeSingle();
+  if (error && /progress/i.test(error.message)) {
+    ({ data, error } = await supabase.from('prediction_runs').select(legacy).eq('id', runId).maybeSingle());
+    if (data) data = { ...data, progress: null };
+  }
   if (error) throw new Error(error.message);
   return (data as PredictionRun | null) ?? null;
 }
@@ -210,4 +224,33 @@ export function clearRunningPrediction(userId: string): void {
   } catch {
     // A blocked storage write still leaves this page able to leave the request.
   }
+}
+
+/** Newest finished prediction for each field. The row stays in the database after the page is closed. */
+export async function loadDonePredictionIds(): Promise<Map<string, string>> {
+  const { data, error } = await supabase
+    .from('prediction_runs')
+    .select('id, field_id, created_at')
+    .eq('status', 'done')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  const saved = new Map<string, string>();
+  for (const row of data ?? []) {
+    const fieldId = row.field_id as string;
+    if (!saved.has(fieldId)) saved.set(fieldId, row.id as string);
+  }
+  return saved;
+}
+
+export async function loadLatestDoneRun(fieldId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('prediction_runs')
+    .select('id')
+    .eq('field_id', fieldId)
+    .eq('status', 'done')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return (data?.id as string | undefined) ?? null;
 }

@@ -21,7 +21,6 @@ taken exits without running the checker again.
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import threading
@@ -30,6 +29,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from stream import ERROR_CHARS, StepLog, outcome as log_outcome, run_logged, show
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -165,18 +166,13 @@ def coords_for(rest, field_id):
     return rows[0]["coords"]
 
 
-def run_checker(source, out):
-    try:
-        return subprocess.run(
-            [sys.executable, str(CHECKER), "--source", str(source), "--out", str(out)],
-            cwd=str(CHECKER.parent),
-            capture_output=True,
-            text=True,
-            timeout=CHECK_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None
+def run_checker(source, out, on_step):
+    return run_logged(
+        [sys.executable, str(CHECKER), "--source", str(source), "--out", str(out)],
+        CHECKER.parent,
+        CHECK_TIMEOUT_SECONDS,
+        on_step,
+    )
 
 
 def finish(rest, run_id, patch):
@@ -196,23 +192,25 @@ def handle(rest, row):
     try:
         source_json = coords_for(rest, field_id)
     except Exception as err:
-        finish(rest, run_id, {**outcome(1, None), "error": str(err)[:200]})
+        finish(rest, run_id, {**outcome(1, None), "error": str(err)[:ERROR_CHARS]})
         print(f"  failed before the checker: {err}", flush=True)
         return
 
+    steps = StepLog(rest, run_id)
+    steps.push("ndvi.prepare")
     with tempfile.TemporaryDirectory(prefix="ndvi-") as folder:
         folder = Path(folder)
         source = folder / "source.json"
         out = folder / "ndvi_check.json"
         source.write_text(json.dumps(source_json), encoding="utf-8")
-        proc = run_checker(source, out)
+        proc = run_checker(source, out, steps.push)
         if proc is None:
             patch = outcome(1, None)
             patch["error"] = "The vegetation check timed out."
         elif not out.is_file():
             detail = (proc.stderr or proc.stdout or "The vegetation check failed.").strip()
             patch = outcome(proc.returncode, None)
-            patch["error"] = detail[:200]
+            patch["error"] = detail[:ERROR_CHARS]
         else:
             try:
                 payload = json.loads(out.read_text(encoding="utf-8"))
@@ -222,9 +220,14 @@ def handle(rest, row):
             patch = outcome(proc.returncode, first)
             if patch["status"] == "failed" and proc.returncode not in (0, 2):
                 detail = (proc.stderr or proc.stdout or patch["error"]).strip()
-                patch["error"] = detail[:200]
+                patch["error"] = detail[:ERROR_CHARS]
     finish(rest, run_id, patch)
-    print(f"  {patch['status']} vegetated={patch['vegetated']} date={patch['observed_on']}", flush=True)
+    log_outcome(
+        patch["status"] in ("needs_override", "predict"),
+        f"{patch['status']} vegetated={patch['vegetated']} date={patch['observed_on']}",
+    )
+    if patch.get("error"):
+        show("error", patch["error"])
 
 
 def run_row(rest, row):

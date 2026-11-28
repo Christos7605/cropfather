@@ -10,6 +10,7 @@ import {
   choosePrediction,
   clearRunningPrediction,
   dispatchNdvi,
+  loadDonePredictionIds,
   loadPredictionRun,
   loadRunningPrediction,
   predictionWorkerLive,
@@ -28,6 +29,7 @@ export const Prediction: React.FC = () => {
   const [fields, setFields] = useState<FieldRecord[]>([]);
   const [farmReady, setFarmReady] = useState(false);
   const [running, setRunning] = useState<RunningPrediction | null>(null);
+  const [saved, setSaved] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
   const [startingId, setStartingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,8 +39,8 @@ export const Prediction: React.FC = () => {
     if (!userId) return;
     let cancelled = false;
     setLoading(true);
-    Promise.all([listMyFields(), loadFarmResponse(), predictionWorkerLive()])
-      .then(async ([fieldList, farm, live]) => {
+    Promise.all([listMyFields(), loadFarmResponse(), predictionWorkerLive(), loadDonePredictionIds()])
+      .then(async ([fieldList, farm, live, doneIds]) => {
         if (cancelled) return;
         const stored = loadRunningPrediction(userId);
         let stillThere = stored && fieldList.some((field) => field.id === stored.fieldId) ? stored : null;
@@ -56,6 +58,7 @@ export const Prediction: React.FC = () => {
         setFields(fieldList);
         setFarmReady(isFarmQuestionnaireComplete(farm));
         setRunning(stillThere);
+        setSaved(doneIds);
         setWorkerDown(stopped);
         setError(null);
       })
@@ -176,6 +179,7 @@ export const Prediction: React.FC = () => {
                   const survey = surveyProgress(field);
                   const ready = survey.state === 'done';
                   const isRunning = running?.fieldId === field.id;
+                  const savedId = saved.get(field.id);
                   const canStart = farmReady && ready && !running && !startingId;
                   return (
                     <li key={field.id} className="px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-4">
@@ -212,6 +216,25 @@ export const Prediction: React.FC = () => {
                           <Sprout className="w-4 h-4 text-cf-primary" />
                           {t('prediction.view')}
                         </Link>
+                      ) : savedId ? (
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <Link
+                            to={`/prediction/fields/${field.id}`}
+                            className="cf-btn-secondary shrink-0 px-4 py-2.5 rounded-xl text-sm inline-flex items-center justify-center gap-2"
+                          >
+                            {t('prediction.viewResult')}
+                            <ChevronRight className="w-4 h-4" />
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={!canStart}
+                            onClick={() => start(field)}
+                            className="cf-btn-primary shrink-0 px-4 py-2.5 rounded-xl text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                          >
+                            <Sprout className="w-4 h-4" />
+                            {t('prediction.predictAgain')}
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"

@@ -19,7 +19,6 @@ taken exits without running the model again.
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import threading
@@ -28,6 +27,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from stream import ERROR_CHARS, StepLog, outcome as log_outcome, run_logged, show
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
@@ -180,26 +181,21 @@ def write_inputs(folder, row):
     return paths
 
 
-def run_model(paths, out):
-    try:
-        return subprocess.run(
-            [
-                sys.executable,
-                str(MODEL),
-                "--general", str(paths["general"]),
-                "--field", str(paths["field"]),
-                "--seasons", str(paths["seasons"]),
-                "--coords", str(paths["coords"]),
-                "--out", str(out),
-            ],
-            cwd=str(MODEL.parent),
-            capture_output=True,
-            text=True,
-            timeout=MODEL_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None
+def run_model(paths, out, on_step):
+    return run_logged(
+        [
+            sys.executable,
+            str(MODEL),
+            "--general", str(paths["general"]),
+            "--field", str(paths["field"]),
+            "--seasons", str(paths["seasons"]),
+            "--coords", str(paths["coords"]),
+            "--out", str(out),
+        ],
+        MODEL.parent,
+        MODEL_TIMEOUT_SECONDS,
+        on_step,
+    )
 
 
 def read_options(path):
@@ -224,7 +220,7 @@ def finish(rest, run_id, patch):
 
 
 def failed(message):
-    return {"status": "failed", "error": message[:200]}
+    return {"status": "failed", "error": message[:ERROR_CHARS]}
 
 
 def handle(rest, row):
@@ -247,7 +243,9 @@ def handle(rest, row):
             print(f"  failed before the model: {err}", flush=True)
             return
         out = folder / "results.json"
-        proc = run_model(paths, out)
+        steps = StepLog(rest, run_id)
+        steps.push("predict.prepare")
+        proc = run_model(paths, out, steps.push)
         if proc is None:
             patch = failed("The prediction timed out.")
         elif proc.returncode != 0 or not out.is_file():
@@ -259,7 +257,9 @@ def handle(rest, row):
             except (OSError, json.JSONDecodeError, RuntimeError) as err:
                 patch = failed(str(err))
     finish(rest, run_id, patch)
-    print(f"  {patch['status']}", flush=True)
+    log_outcome(patch["status"] == "done", patch["status"])
+    if patch.get("error"):
+        show("error", patch["error"])
 
 
 def run_row(rest, row):

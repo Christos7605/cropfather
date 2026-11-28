@@ -42,6 +42,7 @@ import json
 import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -53,6 +54,10 @@ COAST_URL = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/mas
              "geojson/ne_10m_coastline.geojson")
 CHUNK = 500             # points per Earth Engine request
 GEE_THREADS = 4         # requests at the same time
+GEE_ATTEMPTS = 5        # our own tries, after the client's own retries
+GEE_WAIT_S = 5          # first pause; it doubles, and stops growing at 40s
+GEE_CLIENT_RETRIES = 8  # passed to Earth Engine (call.execute num_retries)
+GEE_DEADLINE_MS = 180000  # 3 minutes for one compute; Earth Engine itself stops at 5
 
 
 # ------------------------------------------------------------------ coast --
@@ -67,9 +72,20 @@ def coast_distance(df):
     path = CACHE / "ne_10m_coastline.geojson"
     if not path.exists():
         print("  downloading Natural Earth coastline (~10 MB)...")
-        r = requests.get(COAST_URL, timeout=120)
-        r.raise_for_status()
-        path.write_bytes(r.content)
+        wait = 5
+        for attempt in range(1, 4):
+            try:
+                r = requests.get(COAST_URL, timeout=120)
+                r.raise_for_status()
+                path.write_bytes(r.content)
+                break
+            except Exception as e:
+                if attempt == 3:
+                    raise
+                print(f"   (coastline download failed: {type(e).__name__}: {str(e)[:120]}"
+                      f" - retry {attempt}/2 in {wait}s)", flush=True)
+                time.sleep(wait)
+                wait *= 2
     to_m = Transformer.from_crs(4326, 3035, always_xy=True).transform   # metres, Europe
     lines = [transform(to_m, shape(f["geometry"]))
              for f in json.loads(path.read_text(encoding="utf-8"))["features"]]
@@ -135,6 +151,43 @@ _EE_LOCK = threading.Lock()
 _EE_READY = False
 
 
+def earth_engine_config_error(err):
+    """True when retrying cannot help: a bad key, a missing project, or no permission."""
+    text = str(err).lower()
+    return any(s in text for s in (
+        "permission", "unauthorized", "invalid_grant", "forbidden",
+        "not a service account", "login needed", "credentials",
+        "earth engine needs", "earth engine key",
+    ))
+
+
+def gee_call(fn, what):
+    """Run one Earth Engine request. A dropped connection or a 5xx is tried again with a pause.
+    The client already retries inside call.execute; this covers the errors it gives up on,
+    including "Computation timed out", which Earth Engine returns as a finished 400."""
+    wait = GEE_WAIT_S
+    for attempt in range(1, GEE_ATTEMPTS + 1):
+        try:
+            return fn()
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as e:
+            if attempt == GEE_ATTEMPTS or earth_engine_config_error(e):
+                raise
+            print(f"   ({what} failed: {type(e).__name__}: {str(e)[:160]}"
+                  f" - retry {attempt}/{GEE_ATTEMPTS - 1} in {wait}s)", flush=True)
+            time.sleep(wait)
+            wait = min(wait * 2, 40)
+
+
+def _tune_client(ee):
+    """Give each Google call more internal retries and a longer wait before the client gives up."""
+    if hasattr(ee.data, "setMaxRetries"):
+        ee.data.setMaxRetries(GEE_CLIENT_RETRIES)
+    if hasattr(ee.data, "setDeadline"):
+        ee.data.setDeadline(GEE_DEADLINE_MS)
+
+
 def _read_key(key):
     """Service account key as (json_text, dict). `key` is a file path or the JSON text itself."""
     text = key if key.lstrip().startswith("{") else Path(key).expanduser().read_text(encoding="utf-8")
@@ -156,6 +209,7 @@ def init_ee(project=None, key=None):
             text, info = _read_key(key)
             creds = ee.ServiceAccountCredentials(info["client_email"], key_data=text)
             ee.Initialize(creds, project=project or info.get("project_id"))
+            _tune_client(ee)
             print(f"  Earth Engine: service account {info['client_email']}")
         else:
             if not project:
@@ -169,30 +223,27 @@ def init_ee(project=None, key=None):
                                        "set SALINITY_GEE_KEY to a service account JSON key")
                 ee.Authenticate()
                 ee.Initialize(project=project)
+            _tune_client(ee)
             print("  Earth Engine: personal login")
         _EE_READY = True
         return ee
 
 
 def gee_features(df, project=None, key=None):
-    ee = init_ee(project, key)
+    ee = gee_call(lambda: init_ee(project, key), "Earth Engine sign-in")
     img = gee_image(ee)
-    bands = img.bandNames().getInfo()
+    bands = gee_call(lambda: img.bandNames().getInfo(), "Earth Engine band list")
     print(f"  {len(bands)} bands: {', '.join(bands)}")
 
     def chunk(i):
         part = df.iloc[i:i + CHUNK]
         fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point([float(lon), float(lat)]), {"POINTID": str(pid)})
                                    for pid, lat, lon in zip(part.POINTID, part.TH_LAT, part.TH_LONG)])
-        for attempt in range(3):
-            try:
-                res = img.reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=90,
-                                        crs="EPSG:4326").getInfo()
-                break
-            except Exception as e:
-                if attempt == 2:
-                    raise
-                print(f"   (points {i}-{i + len(part)}: {str(e)[:100]} - retrying)")
+        res = gee_call(
+            lambda: img.reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=90,
+                                      crs="EPSG:4326").getInfo(),
+            f"Earth Engine points {i + 1}-{i + len(part)}",
+        )
         rows = [{"POINTID": f["properties"]["POINTID"], **{b: f["properties"].get(b) for b in bands}}
                 for f in res["features"]]
         print(f"  points {i + 1}-{i + len(part)} done")

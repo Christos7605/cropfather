@@ -100,6 +100,36 @@ def parse_date(s):
 
 
 # ------------------------------------------------------------ data steps --
+def emit(step_id, detail=None):
+    """One progress line for the worker. The page shows this step, not a timer."""
+    extra = f"|{detail}" if detail else ""
+    print(f"@step {step_id}{extra}", flush=True)
+
+
+def _run_streamed(cmd, cwd):
+    """Run all_data.py and pass its output on, including @step lines."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        bufsize=1,
+    )
+    lines = []
+    for line in proc.stdout:
+        lines.append(line)
+        if len(lines) > 500:
+            del lines[:250]
+        print(line, end="" if line.endswith("\n") else "\n", flush=True)
+    return proc.wait(), "".join(lines)
+
+
 def window_features(request, only=None, log=print):
     """Run all_data.py once for every field of the request (windows END on the request's end date,
     exactly like the training points ended on their sampling date). Returns one dict per field."""
@@ -115,13 +145,12 @@ def window_features(request, only=None, log=print):
         cmd = [sys.executable, str(data_dir / "all_data.py"), "--source", str(tmp / "source.json"),
                "--out", str(tmp / "out")] + (["--only", *only] if only else [])
         log(f"Collecting field data ({'only ' + ', '.join(only) if only else 'all scripts'})...")
-        proc = subprocess.run(cmd, cwd=data_dir, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace")
+        code, output = _run_streamed(cmd, data_dir)
         result = tmp / "out" / "all_data.csv"
         if not result.exists():
-            raise RuntimeError(f"all_data.py produced no result (exit {proc.returncode}):\n{proc.stdout[-2000:]}")
+            raise RuntimeError(f"all_data.py produced no result (exit {code}):\n{output[-2000:]}")
         rows = pd.read_csv(result).set_index("site")
-        problems = [l.strip() for l in proc.stdout.splitlines() if l.startswith("!!")]
+        problems = [line.strip() for line in output.splitlines() if line.startswith("!!")]
         return [rows.loc[f"site{i + 1}"].to_dict() if f"site{i + 1}" in rows.index else {}
                 for i in range(len(request["features"]))], problems
     finally:
@@ -129,14 +158,34 @@ def window_features(request, only=None, log=print):
 
 
 def extra(lat, lon, gee_project, log=print):
-    """Distance to the sea + Earth Engine features for the field centres (no cache: always fresh)."""
+    """Distance to the sea + Earth Engine features for the field centres (no cache: always fresh).
+
+    A Google or download blip is retried inside extra_features. If it is still down afterwards,
+    the missing columns are left empty and the salinity model continues with the inputs it has.
+    A bad key or a missing project still raises: retrying that cannot produce the real grids.
+    Returns (rows, notes)."""
     import extra_features as ef
     pts = pd.DataFrame({"POINTID": range(len(lat)), "TH_LAT": lat, "TH_LONG": lon})
+    notes = []
+    emit("predict.coast")
     log("Distance to the sea...")
-    out = ef.coast_distance(pts)
+    try:
+        out = ef.coast_distance(pts)
+    except Exception as e:
+        log(f"Distance to the sea unavailable ({type(e).__name__}: {str(e)[:160]}) - continuing without it")
+        out = pd.DataFrame({"POINTID": pts.POINTID})
+        notes.append("distance to the sea was unavailable, so the coast check was skipped")
+    emit("predict.earth")
     log("Earth Engine features (soil, terrain, climate, plant growth)...")
-    out = out.merge(ef.gee_features(pts, gee_project), on="POINTID", how="left")
-    return out.drop(columns="POINTID").to_dict("records")
+    try:
+        out = out.merge(ef.gee_features(pts, gee_project), on="POINTID", how="left")
+    except Exception as e:
+        if ef.earth_engine_config_error(e):
+            raise
+        log(f"Earth Engine unavailable after retries ({type(e).__name__}: {str(e)[:160]})"
+            " - salinity uses the other inputs")
+        notes.append("Earth Engine did not return soil, terrain and climate; the salinity estimate uses the other inputs")
+    return out.drop(columns="POINTID").to_dict("records"), notes
 
 
 # ------------------------------------------------------------ prediction --
@@ -237,7 +286,9 @@ def predict_field(request, gee_project=None, model="auto", measured=None, includ
     notes_all = []
     raw, problems = window_features(request, None if name == "full" else STATIC_SCRIPTS, log)
     notes_all += [f"data script: {p}" for p in problems[:5]]
-    extras = extra(lat, lon, gee_project, log)
+    extras, extra_notes = extra(lat, lon, gee_project, log)
+    notes_all += extra_notes
+    emit("predict.salinity")
 
     results = []
     for i, f in enumerate(fields):

@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -242,6 +243,11 @@ def print_recommendations(rec):
             print(f"      !! {w}")
 
 
+def emit(step_id, detail=None):
+    extra = f"|{detail}" if detail else ""
+    print(f"@step {step_id}{extra}", flush=True)
+
+
 def run_prediction(general_path, field_path, seasons_path, coords_path):
     """Run one field and return the recommendations (the four options + details)."""
     global removed
@@ -250,12 +256,15 @@ def run_prediction(general_path, field_path, seasons_path, coords_path):
     catalogue = load_crops()                     # every crop, also the ones removed later
     farmer = load_farmer(general_path, field_path, seasons_path)
     field = load_field(coords_path)
+    os.environ["PROGRESS_PREFIX"] = ""
     field_info = get_field_data(field["points"], field["end"])
     print(f"Field centre: {field_info['centre_lat']}, {field_info['centre_lon']}  |  date: {field_info['date']}")
 
     # salinity
     request = {"features": [{"coords": field["points"]}], "end": field["end"], "max_cloud": 15}
+    os.environ["PROGRESS_PREFIX"] = "salinity"
     result = predict_field(request, gee_project="firld-512718", min_yield=90)
+    os.environ["PROGRESS_PREFIX"] = ""
     crops = apply_salinity(crops, result)
     print_values(field_info, "Rain", "rain_")
     print_values(field_info, "Elevation", "elevation_")
@@ -265,11 +274,13 @@ def run_prediction(general_path, field_path, seasons_path, coords_path):
     print_values(field_info, "GroundWater", "gw_")
 
     # water (every crop, so the current crop can be compared too)
+    emit("predict.water")
     price, price_source = water_price(farmer, catalogue)
     water = water_use(catalogue, field_info, price)
     print_water(water, price, price_source)
 
     # pruning
+    emit("predict.pruning")
     pruned_crops = prune_crops(crops, field_info, farmer, field["season"])
     print(f"\n=== Pruning result (coming season: {field['season']}) ===")
     print(f"Kept ({len(pruned_crops)}): {', '.join(pruned_crops) or 'none'}")
@@ -278,7 +289,11 @@ def run_prediction(general_path, field_path, seasons_path, coords_path):
         print(f"  - {name}: {'; '.join(reasons)}")
 
     # scoring
+    emit("predict.scoring")
     rec = build_recommendations(pruned_crops, catalogue, field_info, farmer, water, price, result, removed, field)
+    for note in (result.get("fields") or [{}])[0].get("notes") or []:
+        if note not in rec["notes"] and (note.startswith("Earth Engine") or note.startswith("distance to the sea")):
+            rec["notes"].append(note)
     # the four crop names at the top level as well, as the earlier output had them
     by_type = {o["type"]: o.get("crop") for o in rec["options"]}
     rec = {"economic": by_type.get("economic"), "environmental": by_type.get("environmental"),

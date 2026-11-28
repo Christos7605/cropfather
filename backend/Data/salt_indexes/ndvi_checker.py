@@ -50,6 +50,12 @@ from salt_indexes import (  # noqa: E402
 
 DEFAULT_MAX = 0.3
 BANDS = ["B04", "B08"]          # Red, NIR
+
+
+def emit(step_id, detail=None):
+    """One progress line for the worker. The page shows this step, not a timer."""
+    extra = f"|{detail}" if detail else ""
+    print(f"@step {step_id}{extra}", flush=True)
 STATS = {
     "mean": lambda v: float(v.mean()),
     "median": lambda v: float(np.median(v)),
@@ -68,11 +74,13 @@ def nth_usable_ndvi(site, catalog, n, max_cloud):
     resolution = choose_resolution(bbox, MAX_PIXELS)
 
     print(f"\n=== {site['name']} ({site['start']} to {site['end']}; {resolution} m pixels) ===")
+    emit("ndvi.search")
     dates = retry(find_full_coverage_dates, catalog, geom, site["start"], site["end"],
                   what=f"{site['name']} Sentinel-2 search")
 
     found = 0
     for date in sorted(dates, reverse=True):            # newest first
+        emit("ndvi.scene", date)
         try:
             refl, scl, x, y = retry(load_date, dates[date], bbox, epsg, resolution, BANDS,
                                     what=f"{site['name']} Sentinel-2 {date}")
@@ -109,6 +117,7 @@ def nth_usable_ndvi(site, catalog, n, max_cloud):
         found += 1
         print(f"  {date}: usable date #{found} ({cloud_pct:.1f}% cloud/shadow)")
         if found == n:
+            emit("ndvi.measure", date)
             return date, ndvi[valid], cloud_pct
 
     print(f"  Only {found} usable date(s) in the window; --date {n} not available.")
@@ -141,6 +150,7 @@ def main():
         w_start, w_end = windows[site["index"]]
         site["start"], site["end"] = w_start.isoformat(), w_end.isoformat()
 
+    emit("ndvi.catalog")
     catalog = retry(pystac_client.Client.open, "https://planetarycomputer.microsoft.com/api/stac/v1",
                     modifier=pc.sign_inplace, what="Planetary Computer")
 
