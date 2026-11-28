@@ -165,11 +165,14 @@ def economics(name, crop, profile, rel_yield, water_row, farmer):
     yield_kg = profile["yield_kg_ha"] * (rel_yield if rel_yield is not None else 1.0)
     revenue = yield_kg * profile["price_eur_kg"] + profile.get("other_income_eur_ha", 0)
     fert = profile.get("n_kg_ha", 0) * N_PRICE_EUR_KG
-    water_cost = (water_row or {}).get("cost_eur_ha") or 0
-    costs = profile["costs_eur_ha"] + fert + water_cost
+    water_cost = (water_row or {}).get("cost_eur_ha")
+    # A missing rain or evapotranspiration total is not free water. Leave the profit empty.
+    known = water_cost is not None
+    costs = profile["costs_eur_ha"] + fert + (water_cost or 0)
     return {"yield_kg_ha": round(yield_kg), "price_eur_kg": profile["price_eur_kg"], "revenue_eur_ha": round(revenue),
-            "fertiliser_eur_ha": round(fert), "water_cost_eur_ha": round(water_cost), "costs_eur_ha": round(costs),
-            "margin_eur_ha": round(revenue - costs), "source": "estimate"}, notes
+            "fertiliser_eur_ha": round(fert), "water_cost_eur_ha": round(water_cost) if known else None,
+            "costs_eur_ha": round(costs) if known else None,
+            "margin_eur_ha": round(revenue - costs) if known else None, "source": "estimate"}, notes
 
 
 # ----------------------------------------------------------------------- score one crop --
