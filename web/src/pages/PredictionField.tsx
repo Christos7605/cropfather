@@ -537,6 +537,7 @@ const STEP_KEYS: Record<string, MessageKey> = {
   'predict.salinity': 'prediction.steps.predict.salinity',
   'predict.water': 'prediction.steps.predict.water',
   'predict.pruning': 'prediction.steps.predict.pruning',
+  'predict.economics': 'prediction.steps.predict.economics',
   'predict.scoring': 'prediction.steps.predict.scoring',
   'salinity.elevation': 'prediction.steps.salinity.elevation',
   'salinity.soil': 'prediction.steps.salinity.soil',

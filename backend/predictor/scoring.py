@@ -11,18 +11,33 @@ Scores are 0-100 % (100 = best). Money is € per hectare for the coming season.
 import json
 from pathlib import Path
 
+from economics import _crop_rows, latest_season, margin_breakdown
+
 PROFILES_PATH = Path(__file__).parent / "model_data/crop_profiles.json"
 
-N_PRICE_EUR_KG = 1.3            # € per kg of nitrogen fertiliser
 SEASON_TEMP_MARGIN_C = 5        # a coldest/warmest month closer than this to the absolute limit counts as risky
-MARGIN_SCALE_EUR_HA = (-300, 1200)   # margin (without subsidies) that scores 0 % .. 100 % economically
+MARGIN_SCALE_EUR_HA = (-300, 1200)   # margin that scores 0 % .. 100 % economically
+# A crop that needs twice the farmer's maximum cycle keeps 65 % of its mixed score.
+CYCLE_PENALTY = 0.35
+# Mixed shows the runner-up when it is this close (0-1 score) to the financial winner.
+CLOSE_GAP = 0.08
+
+# Model names in crops.json differ from the catalogue ids the seasons and the subsidy tables use.
+DB_OF = {
+    "durum_wheat": "wheat_durum",
+    "soft_wheat": "wheat_soft",
+    "common_vetch": "vetch",
+    "clover": "alfalfa",
+}
+MODEL_OF = {db: model for model, db in DB_OF.items()}
 
 # Farmer answers -> numbers (only used when the measured / modelled value is missing)
 SALINITY_ANSWER_ECE = {"never": 1.0, "rarely": 2.0, "sometimes": 3.0, "some": 3.0, "often": 6.0, "always": 10.0}
-DRAINAGE_ANSWER = {"hours": 1.0, "day": 0.9, "days": 0.5, "week": 0.2, "never": 0.1}       # 1 = drains well
+DRAINAGE_ANSWER = {"hours": 1.0, "day": 0.9, "days": 0.5, "week": 0.2, "weeks": 0.2, "never": 0.1}       # 1 = drains well
 FROST_ANSWER = {"never": 0.0, "rarely": 0.3, "sometimes": 0.6, "often": 1.0}               # 1 = frequent frost
 PRIORITY_TO_PART = {"raiseIncome": "economic", "cutCosts": "economic",
-                    "saveWater": "environmental", "soilHealth": "environmental", "lessChemicals": "environmental",
+                    "saveWater": "environmental", "soilHealth": "environmental", "buildSoil": "environmental",
+                    "lessChemicals": "environmental",
                     "lessWork": "practical", "lessTools": "practical"}
 
 
@@ -64,6 +79,40 @@ def normalise(values):
         return dict.fromkeys(values)
     lo, hi = min(known.values()), max(known.values())
     return {k: (None if v is None else (1.0 if hi == lo else (v - lo) / (hi - lo))) for k, v in values.items()}
+
+
+def db_id(name):
+    """Catalogue id for a model crop name. Unknown names pass through."""
+    return DB_OF.get(name, name) if name else name
+
+
+def model_id(name):
+    """Model crop name for a catalogue id. Unknown names pass through."""
+    return MODEL_OF.get(name, name) if name else name
+
+
+def crop_keys(name):
+    """Every spelling of one crop, so an exclusion stored as wheat_durum matches durum_wheat."""
+    if not name:
+        return set()
+    text = str(name).lower()
+    return {text, str(db_id(text)).lower(), str(model_id(text)).lower()}
+
+
+def cycle_caution(crop, max_days):
+    """The shortest cycle is past the farmer's maximum. None when it fits, or when either number is missing."""
+    shortest = None if crop is None else crop.get("cycle_days_min")
+    if max_days is None or shortest is None or shortest <= max_days:
+        return None
+    return {"shortest_days": int(shortest), "max_days": int(max_days)}
+
+
+def cycle_factor(caution):
+    """1 when the cycle fits. A crop that needs twice the allowed days keeps 1 - CYCLE_PENALTY."""
+    if not caution or caution["max_days"] <= 0:
+        return 1.0
+    overrun = (caution["shortest_days"] - caution["max_days"]) / caution["max_days"]
+    return 1 - CYCLE_PENALTY * min(max(overrun, 0.0), 1.0)
 
 
 def find_ece(result, field=0):
@@ -132,47 +181,72 @@ def field_context(field_info, farmer, salinity_result):
 
 
 # ------------------------------------------------------------------------ crop economics --
-def history_for(farmer, crop):
-    """The farmer's most recent season of this crop that has disclosed income, or None."""
-    rows = [s for s in farmer.get("seasons") or []
-            if s.get("crop_id") == crop and (s.get("income") or {}).get("disclosed")]
-    return sorted(rows, key=lambda s: (s.get("season_year") or 0, s.get("sown_on") or ""))[-1] if rows else None
+def field_economics(row, water_row, seasons, crop_db, crop_ref, rel_yield):
+    """One crop's margin for the page.
 
+    Revenue, the reference costs and the subsidy rules come from economics.margin_breakdown.
+    A cost category the farmer filled in for this crop is already in that breakdown.
+    Irrigation is the farmer's figure when they gave one. Otherwise it is the water bill
+    calculated for this season. If neither exists, the profit is left empty: missing water
+    is not free. An extra cost the farmer typed on that season is added too.
 
-def economics(name, crop, profile, rel_yield, water_row, farmer):
-    """Expected €/ha. Farmer's own figures (if this crop is in the history) > crop_profiles.json."""
-    hist = history_for(farmer, name)
+    The subsidy is the amount the rules pay for growing this crop after the field's previous
+    crop. The subsidy written on an old season is what that season received, so it is not
+    copied onto the next crop.
+    """
+    if not row:
+        return None, [f"no reference data for {crop_db}"]
+    # A mock or missing price must not become a profit. Yield and the subsidy still stand.
+    unofficial = row.get("revenue_eur_ha") is None
+    costs = dict(row["costs_eur_ha"])
+    season = latest_season(seasons, crop_db, with_costs=True)
+    reported = (season or {}).get("costs") or {}
     notes = []
-    if hist:                                                     # the farmer's real numbers, as reported
-        inc, cost = hist["income"], hist.get("costs") or {}
-        revenue = inc.get("revenue_eur_ha")
-        if revenue is None and inc.get("yield_kg_ha") and inc.get("price_eur_kg"):
-            revenue = inc["yield_kg_ha"] * inc["price_eur_kg"] + (inc.get("other_eur_ha") or 0) \
-                + (inc.get("subsidy_eur_ha") or 0)
-        costs = cost.get("total_eur_ha")
-        subsidy = inc.get("subsidy_eur_ha") or 0
-        if revenue is not None and costs is not None:
-            notes.append(f"uses your own {hist['season_year']} figures for {name}")
-            revenue -= subsidy                    # subsidies left out of every margin, so all crops compare fairly
-            return {"yield_kg_ha": inc.get("yield_kg_ha"), "price_eur_kg": inc.get("price_eur_kg"),
-                    "revenue_eur_ha": round(revenue), "fertiliser_eur_ha": cost.get("fertilizer_eur_ha"),
-                    "water_cost_eur_ha": cost.get("irrigation_eur_ha"), "costs_eur_ha": round(costs),
-                    "margin_eur_ha": round(revenue - costs), "subsidy_eur_ha_not_included": subsidy,
-                    "source": "farmer"}, notes
-    if not profile:
-        return None, [f"no price / yield data for {name}"]
-
-    yield_kg = profile["yield_kg_ha"] * (rel_yield if rel_yield is not None else 1.0)
-    revenue = yield_kg * profile["price_eur_kg"] + profile.get("other_income_eur_ha", 0)
-    fert = profile.get("n_kg_ha", 0) * N_PRICE_EUR_KG
-    water_cost = (water_row or {}).get("cost_eur_ha")
-    # A missing rain or evapotranspiration total is not free water. Leave the profit empty.
-    known = water_cost is not None
-    costs = profile["costs_eur_ha"] + fert + (water_cost or 0)
-    return {"yield_kg_ha": round(yield_kg), "price_eur_kg": profile["price_eur_kg"], "revenue_eur_ha": round(revenue),
-            "fertiliser_eur_ha": round(fert), "water_cost_eur_ha": round(water_cost) if known else None,
-            "costs_eur_ha": round(costs) if known else None,
-            "margin_eur_ha": round(revenue - costs) if known else None, "source": "estimate"}, notes
+    basis = row.get("cost_basis") or "reference"
+    water_known = True
+    if reported.get("irrigation_eur_ha") is None:
+        calculated = (water_row or {}).get("cost_eur_ha")
+        if calculated is None:
+            water_known = False
+        else:
+            costs["irrigation_eur_ha"] = float(calculated)
+            basis = "mixed"
+            notes.append("irrigation is the water calculated for this season")
+    latest = latest_season(seasons, crop_db)
+    extra = ((latest or {}).get("costs") or {}).get("extra_eur_ha")
+    if extra is None:
+        extra = reported.get("extra_eur_ha")
+    if extra is not None:
+        costs["extra_eur_ha"] = float(extra)
+    total = sum(float(v) for v in costs.values())
+    revenue = None if unofficial else float(row["revenue_eur_ha"])
+    subsidy = float(row.get("subsidy_eur_ha") or 0)
+    yc = 1.0 if rel_yield is None else float(rel_yield)
+    base_yield = None if not crop_ref or crop_ref.get("yield_kg_ha") is None else float(crop_ref["yield_kg_ha"])
+    yield_kg = None if base_yield is None else round(base_yield * yc)
+    price = None if unofficial or not crop_ref or crop_ref.get("price_eur_kg") is None else float(crop_ref["price_eur_kg"])
+    margin = None if unofficial or not water_known or revenue is None else round(revenue + subsidy - total, 2)
+    if basis == "farmer":
+        notes.append("uses your costs for every category you can fill in")
+    elif basis == "mixed":
+        notes.append("uses your costs where you filled them in, and reference costs for the rest")
+    else:
+        notes.append("uses reference costs; this crop has no costs filled in on this field")
+    if unofficial:
+        notes.append("no official price, so the profit is not calculated")
+    notes.append(f"subsidy from the rules: {round(subsidy)} €/ha")
+    return {
+        "yield_kg_ha": yield_kg,
+        "price_eur_kg": price,
+        "price_unofficial": unofficial,
+        "revenue_eur_ha": None if revenue is None else round(revenue),
+        "fertiliser_eur_ha": round(costs.get("fertilizer_eur_ha") or 0),
+        "water_cost_eur_ha": None if not water_known else round(costs.get("irrigation_eur_ha") or 0),
+        "costs_eur_ha": round(total) if water_known else None,
+        "subsidy_eur_ha": round(subsidy),
+        "margin_eur_ha": margin,
+        "source": basis,
+    }, notes
 
 
 # ----------------------------------------------------------------------- score one crop --
@@ -279,18 +353,81 @@ def assess(name, crop, profile, ctx, water_row, farmer, previous):
             "comments": comments, "warnings": warnings}
 
 
+# --------------------------------------------------------------------- the four cards --
+NOTICE_TEXT = {
+    "only_one": "Only one crop can grow here this season, so this card has no separate choice.",
+    "no_paying": "Every crop that can grow here loses money, so there is no environmental choice that pays.",
+    "all_lose": "Every crop that can grow here loses money. This is the smallest loss.",
+    "only_paying": "The only crop here that does not lose money.",
+    "close_second": "Close to the financial choice, and better once the other goals are weighed.",
+    "not_in_list": "The previous crop is not in the recommendation list.",
+    "no_history": "No crop history.",
+}
+
+
+def choose_cards(candidates, rows):
+    """Financial is the highest margin. Environmental is the best land score among crops that do not
+    lose money. Mixed is the weighted score, or the runner-up when that score ties the financial
+    winner and another crop is close. One survivor does not fill the other two cards."""
+    def margin(name):
+        return (rows[name]["economics"] or {}).get("margin_eur_ha")
+
+    def score(name, key):
+        value = rows[name][key]
+        return value if value is not None else -1
+
+    if not candidates:
+        return {"economic": None, "environmental": None, "mix": None,
+                "economic_notice": None, "environmental_notice": "only_one", "mix_notice": "only_one"}
+
+    known = [margin(name) for name in candidates if margin(name) is not None]
+    economic = max(
+        candidates,
+        key=lambda name: (margin(name) is not None, margin(name) if margin(name) is not None else score(name, "economic")),
+    )
+    economic_notice = "all_lose" if known and max(known) < 0 else None
+    if len(candidates) == 1:
+        return {"economic": economic, "environmental": None, "mix": None,
+                "economic_notice": economic_notice, "environmental_notice": "only_one", "mix_notice": "only_one"}
+
+    paying = [name for name in candidates if margin(name) is not None and margin(name) >= 0]
+    if paying:
+        environmental = max(paying, key=lambda name: score(name, "environmental"))
+        environmental_notice = "only_paying" if len(paying) == 1 else None
+    else:
+        environmental, environmental_notice = None, "no_paying"
+
+    mix = max(candidates, key=lambda name: score(name, "overall"))
+    mix_notice = None
+    if mix == economic:
+        second = max((name for name in candidates if name != mix), key=lambda name: score(name, "overall"))
+        winner = rows[mix]["overall"] or 0
+        runner = rows[second]["overall"] or 0
+        if winner - runner <= CLOSE_GAP:
+            mix, mix_notice = second, "close_second"
+    return {"economic": economic, "environmental": environmental, "mix": mix,
+            "economic_notice": economic_notice, "environmental_notice": environmental_notice,
+            "mix_notice": mix_notice}
+
+
 # --------------------------------------------------------------------- the whole model --
 def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, water_price, salinity_result,
-                          removed, field, profiles_path=PROFILES_PATH):
+                          removed, field, profiles_path=PROFILES_PATH, reference=None, removed_codes=None):
     """Score the pruned crops (+ the current crop) and return the recommendations as a dict."""
+    if reference is None:
+        raise RuntimeError("The crop prices and subsidies were not loaded.")
     profiles = {k: v for k, v in json.loads(Path(profiles_path).read_text(encoding="utf-8")).items()
                 if not k.startswith("_")}
     farmer = {**farmer, "_profiles": profiles}
     ctx = field_context(field_info, farmer, salinity_result)
     v = {k: val for k, (val, _) in ctx.items()}
+    removed_codes = removed_codes or {}
+    seasons = farmer.get("seasons") or []
 
-    history = sorted(farmer.get("seasons") or [], key=lambda s: (s.get("season_year") or 0, s.get("sown_on") or ""))
-    current = history[-1]["crop_id"] if history else None
+    history = sorted(seasons, key=lambda s: (s.get("season_year") or 0, s.get("sown_on") or ""))
+    last_db = history[-1]["crop_id"] if history else None
+    current = model_id(last_db) if last_db else None
+    current_known = current in all_crops
 
     # weights of the three parts, shifted by the farmer's priorities
     weights = {"economic": 1.0, "environmental": 1.0, "practical": 0.5}
@@ -305,27 +442,43 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
     if v["machinery"] in ("none", "rent", "contractor"):
         weights["practical"] += 0.25
 
-    # assess every candidate (pruned crops + the current crop)
-    names = list(pruned_crops) + ([current] if current in all_crops and current not in pruned_crops else [])
+    # assess every candidate (pruned crops + the current crop, under its model name)
+    previous = current if current_known else None
+    names = list(pruned_crops) + ([current] if current_known and current not in pruned_crops else [])
     rows = {}
     for name in names:
-        a = assess(name, all_crops[name], profiles.get(name), ctx, water.get(name), farmer, current)
-        econ, notes = economics(name, all_crops[name], profiles.get(name), a["rel_yield"], water.get(name), farmer)
-        a["comments"] += notes
-        a["economics"] = econ
+        a = assess(name, all_crops[name], profiles.get(name), ctx, water.get(name), farmer, previous)
         a["environmental"] = mean(list(a["environment"].values()), [env_w[k] for k in a["environment"]])
         a["practical"] = mean([a["work"], a["machinery"]])
         rows[name] = a
 
-    # economic score: margin on a fixed € scale (MARGIN_SCALE_EUR_HA), lowered by risk;
-    # without economics data, the expected yield stands in
-    for n, r in rows.items():
-        m = (r["economics"] or {}).get("margin_eur_ha")
+    catalogue = {crop["id"]: crop for crop in _crop_rows(reference)}
+    factors = {db_id(name): rows[name]["rel_yield"] if rows[name]["rel_yield"] is not None else 1.0 for name in names}
+    breakdown = margin_breakdown(reference, seasons, factors, young_farmer=False)
+    for name, row in rows.items():
+        econ, notes = field_economics(
+            breakdown.get(db_id(name)), water.get(name), seasons, db_id(name), catalogue.get(db_id(name)), row["rel_yield"],
+        )
+        row["comments"] += notes
+        row["economics"] = econ
+
+    # economic score: margin on a fixed € scale, lowered by risk.
+    # The cycle caution lowers the mixed score only. It does not change the margin.
+    max_days = farmer.get("max_days")
+    for name, row in rows.items():
+        money = (row["economics"] or {}).get("margin_eur_ha")
         lo, hi = MARGIN_SCALE_EUR_HA
-        base = clip((m - lo) / (hi - lo)) if m is not None else r["rel_yield"]
-        r["economic"] = None if base is None else base * (1 - risk_weight * (r["risk"] or 0))
-        r["overall"] = mean([r["economic"], r["environmental"], r["practical"]],
-                            [weights["economic"], weights["environmental"], weights["practical"]])
+        base = clip((money - lo) / (hi - lo)) if money is not None else row["rel_yield"]
+        row["economic"] = None if base is None else base * (1 - risk_weight * (row["risk"] or 0))
+        row["overall"] = mean([row["economic"], row["environmental"], row["practical"]],
+                              [weights["economic"], weights["environmental"], weights["practical"]])
+        caution = cycle_caution(all_crops.get(name), max_days)
+        row["cycle"] = caution
+        if caution and row["overall"] is not None:
+            row["overall"] *= cycle_factor(caution)
+            row["warnings"].append(
+                f"shortest cycle {caution['shortest_days']} days is past the {caution['max_days']} days allowed"
+            )
 
     # confidence: share of the field inputs that were measured or answered (estimates count half)
     used = ["salinity_model", "ph", "months", "rain_annual", "drainage", "frost", "water_shortage"]
@@ -334,47 +487,57 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
     if ctx["ph"][1] == "measured" and not v["soil_test"]:
         confidence -= 0.05                                               # pH from a map, no soil test
 
-    candidates = [n for n in pruned_crops if n in rows]
-    pick = lambda key: max(candidates, key=lambda n: rows[n][key] if rows[n][key] is not None else -1) \
-        if candidates else None
-    choice = {"economic": pick("economic"), "environmental": pick("environmental"), "mix": pick("overall")}
+    candidates = [name for name in pruned_crops if name in rows]
+    choice = choose_cards(candidates, rows)
 
-    def option(kind, name, title, why):
+    def option(kind, name, title, why, notice=None):
         if name is None:
-            return {"type": kind, "title": title, "crop": None, "comment": "no crop passed the pruning"}
-        r = rows[name]
-        same = [k for k, c in choice.items() if c == name and k != kind]
+            text = NOTICE_TEXT.get(notice, "no crop passed the pruning")
+            return {"type": kind, "title": title, "crop": None, "why": why, "notice": notice, "comment": text}
+        scored = rows[name]
+        same = [key for key, chosen in choice.items() if chosen == name and key != kind and not key.endswith("_notice")]
         out = {
             "type": kind, "title": title, "crop": name, "why": why,
-            "scores_pct": {"overall": pct(r["overall"]), "economic": pct(r["economic"]),
-                           "environmental": pct(r["environmental"]), "practical": pct(r["practical"]),
-                           "expected_yield_of_potential": pct(r["rel_yield"]), "risk": pct(r["risk"])},
-            "economics_eur_ha": r["economics"],
-            "water": {k: (water.get(name) or {}).get(k) for k in ("etc_mm", "eff_rain_mm", "net_mm", "gross_m3_ha",
-                                                                    "cost_eur_ha")},
+            "scores_pct": {"overall": pct(scored["overall"]), "economic": pct(scored["economic"]),
+                           "environmental": pct(scored["environmental"]), "practical": pct(scored["practical"]),
+                           "expected_yield_of_potential": pct(scored["rel_yield"]), "risk": pct(scored["risk"])},
+            "economics_eur_ha": scored["economics"],
+            "water": {key: (water.get(name) or {}).get(key) for key in ("etc_mm", "eff_rain_mm", "net_mm", "gross_m3_ha",
+                                                                         "cost_eur_ha")},
             "nitrogen_kg_ha": (profiles.get(name) or {}).get("n_kg_ha"),
-            "comments": r["comments"], "warnings": r["warnings"],
+            "comments": scored["comments"], "warnings": list(scored["warnings"]),
         }
+        if scored.get("cycle"):
+            out["cycle"] = scored["cycle"]
+        if notice:
+            out["notice"] = notice
+            out["comment"] = NOTICE_TEXT.get(notice, "")
         if same:
             out["also_best_for"] = same
+        codes = removed_codes.get(name) or []
         if name in removed:
+            out["removed_codes"] = codes
             out["warnings"] = [f"would be removed by pruning: {'; '.join(removed[name])}"] + out["warnings"]
         return out
 
     options = [
         option("economic", choice["economic"], "Most economically beneficial",
-               "highest expected margin per hectare, adjusted for risk"),
+               "highest expected margin per hectare, including the subsidies this field can claim",
+               choice["economic_notice"]),
         option("environmental", choice["environmental"], "Most environmentally beneficial",
-               "least irrigation and nitrogen, and the best rotation"),
+               "least irrigation and nitrogen, and the best rotation, among crops that do not lose money",
+               choice["environmental_notice"]),
         option("mix", choice["mix"], "Best mix of both",
-               "best weighted balance of economics, environment and practicality (your priorities included)"),
+               "best weighted balance of economics, environment and practicality, with a long cycle marked down",
+               choice["mix_notice"]),
     ]
-    if current in rows:
+    if current_known and current in rows:
         options.append(option("current", current, "Continue the current crop",
                               f"what you grew last season ({history[-1].get('season_year')})"))
     else:
-        options.append({"type": "current", "title": "Continue the current crop", "crop": current,
-                        "comment": "no crop history" if current is None else f"{current} is not in crops.json"})
+        notice = "no_history" if last_db is None else "not_in_list"
+        options.append({"type": "current", "title": "Continue the current crop", "crop": last_db,
+                        "notice": notice, "comment": NOTICE_TEXT[notice]})
 
     return {
         "field": {"centre": [field_info.get("centre_lat"), field_info.get("centre_lon")], "run_date": field["end"],
@@ -390,8 +553,9 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
                      "margin_eur_ha": (rows[n]["economics"] or {}).get("margin_eur_ha")}
                     for n in sorted(candidates, key=lambda n: rows[n]["overall"] or 0, reverse=True)],
         "removed_by_pruning": removed,
-        "notes": ["Prices, yields and costs of crops you haven't grown are rough estimates (model_data/crop_profiles.json).",
-                  "Margins leave out subsidies, so all crops are compared on the same basis.",
-                  "Scores compare the crops with each other; they are not absolute grades.",
-                  "The current crop is scored on the coming season's conditions, even if it would normally grow in another season."],
+        "notes": ["Yield and price are the reference figures. Your own cost is used for each category you filled in.",
+                  "The subsidy is what the rules pay for this crop after the previous one, not the subsidy written on an old season.",
+                  "Irrigation uses your figure when you gave one, otherwise the water calculated for this season.",
+                  "A crop longer than your maximum cycle is marked down on the mixed score. It is not removed.",
+                  "Scores compare the crops with each other; they are not absolute grades."],
     }

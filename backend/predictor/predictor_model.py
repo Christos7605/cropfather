@@ -16,7 +16,8 @@ SALINITY_DIR = Path(__file__).resolve().parent / "salinity"
 sys.path.insert(0, str(SALINITY_DIR))
 
 from predict import predict_field
-from scoring import build_recommendations      # the scoring model (scoring.py + model_data/crop_profiles.json)
+from economics import load_reference
+from scoring import build_recommendations, crop_keys, cycle_caution, model_id
 
 #---------------------------------------------------------------------------------------------#
 #                                       DATA ANALYSIS                                         #
@@ -88,7 +89,8 @@ def print_values(info, title, prefix):
 #----------------------Salinity------------------------#
 
 #----------------------Salinity------------------------#
-removed = {}   # crop name -> [reasons]; filled by the salinity step and the pruning algorithm
+removed = {}         # crop name -> [reasons]; filled by the salinity step and the pruning algorithm
+removed_codes = {}   # crop name -> [farmer|season|ph|cold|heat|salinity]
 
 def apply_salinity(crops, result, field=0):
     """Remove the crops that predict_field's strict mode excluded; print them with the reason."""
@@ -100,6 +102,7 @@ def apply_salinity(crops, result, field=0):
     for name in salty:
         print(f"  - {name}: {excluded[name.lower()]}")
         removed.setdefault(name, []).append(f"salinity: {excluded[name.lower()]}")
+        removed_codes.setdefault(name, []).append("salinity")
     return {name: crop for name, crop in crops.items() if name.lower() not in excluded}
 
 #------------------------------------------------------#
@@ -135,7 +138,7 @@ def water_price(farmer, crops):
     history = sorted(farmer.get("seasons") or [], key=lambda s: (s.get("season_year") or 0, s.get("sown_on") or ""))
     for s in reversed(history):
         cost = (s.get("costs") or {}).get("irrigation_eur_ha")
-        c = crops.get(s.get("crop_id"))
+        c = crops.get(model_id(s.get("crop_id")))
         if cost and c and c.get("water_need_min") is not None:
             need_mm = (c["water_need_min"] + c["water_need_max"]) / 2          # that season's rain is unknown
             m3 = need_mm * 10 / IRRIGATION_EFFICIENCY                         # 1 mm on 1 ha = 10 m3
@@ -180,10 +183,14 @@ def print_water(water, price, price_source):
 #---------------------------------------------------------------------------------------------#
 
 def prune_crops(crops, field_info, farmer, season):
-    """Hard checks only (absolute limits). A check whose field data is missing (None) is skipped.
-    Returns the crops that pass; every reason a crop fails is added to `removed`."""
-    excluded = {c.lower() for c in farmer.get("excluded_crops") or []}
-    max_days = farmer.get("max_days")
+    """Hard checks only. A check whose field data is missing (None) is skipped.
+
+    Season, the farmer's own exclusions, absolute pH and killing temperatures remove a crop.
+    A cycle longer than the farmer's maximum does not: it is a caution on the score.
+    Every reason a crop fails is added to `removed`, and a short code to `removed_codes`."""
+    excluded = set()
+    for crop_id in farmer.get("excluded_crops") or []:
+        excluded |= crop_keys(crop_id)
     ph = field_info.get("soil_ph_0_30cm")
     coldest = field_info.get("temp_coldest_month_c")
     warmest = field_info.get("temp_warmest_month_c")
@@ -191,35 +198,39 @@ def prune_crops(crops, field_info, farmer, season):
     kept = {}
     for name, c in crops.items():
         reasons = []
+        codes = []
 
-        # 1. Farmer's exclusions
-        if name.lower() in excluded:
+        # 1. Farmer's exclusions (stored as catalogue ids; the model uses its own names)
+        if crop_keys(name) & excluded:
             reasons.append("excluded by the farmer")
+            codes.append("farmer")
 
         # 2. Season (spring -> summer, autumn -> winter)
         crop_season = SEASON_GROUP.get(c.get("season"), c.get("season"))
         if crop_season != season:
             reasons.append(f"season {crop_season} ≠ coming season {season}")
+            codes.append("season")
 
-        # 3. Cycle length: even the shortest cycle is longer than the farmer allows
-        if max_days is not None and c.get("cycle_days_min") is not None and c["cycle_days_min"] > max_days:
-            reasons.append(f"shortest cycle {c['cycle_days_min']} days > farmer's max {max_days} days")
-
-        # 4. Soil pH, absolute limits
+        # 3. Soil pH, absolute limits
         if ph is not None:
             if c.get("pH_min") is not None and ph < c["pH_min"]:
                 reasons.append(f"soil pH {ph} < absolute min {c['pH_min']}")
+                codes.append("ph")
             if c.get("pH_max") is not None and ph > c["pH_max"]:
                 reasons.append(f"soil pH {ph} > absolute max {c['pH_max']}")
+                codes.append("ph")
 
-        # 5. Temperature, absolute limits (monthly means of the coming season)
+        # 4. Temperature, absolute limits (monthly means of the coming season)
         if coldest is not None and c.get("temp_min") is not None and coldest < c["temp_min"]:
             reasons.append(f"coldest month {coldest} °C < absolute min {c['temp_min']} °C")
+            codes.append("cold")
         if warmest is not None and c.get("temp_max") is not None and warmest > c["temp_max"]:
             reasons.append(f"warmest month {warmest} °C > absolute max {c['temp_max']} °C")
+            codes.append("heat")
 
         if reasons:
             removed.setdefault(name, []).extend(reasons)
+            removed_codes.setdefault(name, []).extend(codes)
         else:
             kept[name] = c
     return kept
@@ -227,8 +238,8 @@ def prune_crops(crops, field_info, farmer, season):
 #---------------------------------------------------------------------------------------------#
 #                                    SCORING ALGORITHM                                        #
 #---------------------------------------------------------------------------------------------#
-# The model is in scoring.py: expected yield, economics (crop_profiles.json / the farmer's own figures),
-# risk, environment, practicality and the farmer's priorities -> the 4 options with % scores and comments.
+# The model is in scoring.py: expected yield, economics.py (the farmer's costs, reference costs,
+# subsidy rules), risk, environment and the farmer's priorities -> the four cards.
 
 def print_recommendations(rec):
     print(f"\n=== Recommendations (confidence {rec['confidence_pct']}%) ===")
@@ -239,6 +250,8 @@ def print_recommendations(rec):
         s, e = o["scores_pct"], o["economics_eur_ha"] or {}
         print(f"  {o['title']:<34} {o['crop']:<12} overall {s['overall']}% | economic {s['economic']}% | "
               f"environmental {s['environmental']}% | margin {e.get('margin_eur_ha')} €/ha")
+        if o.get("comment") and o.get("notice"):
+            print(f"      {o['comment']}")
         for w in o["warnings"]:
             print(f"      !! {w}")
 
@@ -250,8 +263,9 @@ def emit(step_id, detail=None):
 
 def run_prediction(general_path, field_path, seasons_path, coords_path):
     """Run one field and return the recommendations (the four options + details)."""
-    global removed
+    global removed, removed_codes
     removed = {}
+    removed_codes = {}
     crops = load_crops()
     catalogue = load_crops()                     # every crop, also the ones removed later
     farmer = load_farmer(general_path, field_path, seasons_path)
@@ -287,10 +301,24 @@ def run_prediction(general_path, field_path, seasons_path, coords_path):
     print(f"Removed ({len(removed)}):")
     for name, reasons in removed.items():
         print(f"  - {name}: {'; '.join(reasons)}")
+    cautions = {name: cycle_caution(c, farmer.get("max_days")) for name, c in pruned_crops.items()}
+    cautions = {name: info for name, info in cautions.items() if info}
+    if cautions:
+        print(f"Longer than the maximum cycle ({len(cautions)}), kept and marked down:")
+        for name, info in cautions.items():
+            print(f"  - {name}: shortest {info['shortest_days']} days > {info['max_days']} days")
 
-    # scoring
+    # prices, the farmer's costs and the subsidy rules, then the four cards
+    emit("predict.economics")
+    try:
+        reference = load_reference()
+    except Exception as err:
+        raise RuntimeError(f"The crop prices and subsidies could not be loaded ({err}).") from None
     emit("predict.scoring")
-    rec = build_recommendations(pruned_crops, catalogue, field_info, farmer, water, price, result, removed, field)
+    rec = build_recommendations(
+        pruned_crops, catalogue, field_info, farmer, water, price, result, removed, field,
+        reference=reference, removed_codes=removed_codes,
+    )
     for note in (result.get("fields") or [{}])[0].get("notes") or []:
         if note not in rec["notes"] and (note.startswith("Earth Engine") or note.startswith("distance to the sea")):
             rec["notes"].append(note)

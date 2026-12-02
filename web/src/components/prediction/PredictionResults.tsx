@@ -47,6 +47,33 @@ function whyKey(type: string): MessageKey | null {
   return null;
 }
 
+const NOTICE_KEY: Record<string, MessageKey> = {
+  only_one: 'prediction.detail.notice.onlyOne',
+  no_paying: 'prediction.detail.notice.noPaying',
+  all_lose: 'prediction.detail.notice.allLose',
+  only_paying: 'prediction.detail.notice.onlyPaying',
+  close_second: 'prediction.detail.notice.closeSecond',
+  not_in_list: 'prediction.detail.notice.notInList',
+  no_history: 'prediction.detail.notice.noHistory',
+};
+
+const REMOVED_KEY: Record<string, MessageKey> = {
+  farmer: 'prediction.detail.filter.farmer',
+  season: 'prediction.detail.filter.season',
+  ph: 'prediction.detail.filter.ph',
+  cold: 'prediction.detail.filter.cold',
+  heat: 'prediction.detail.filter.heat',
+  salinity: 'prediction.detail.filter.salinity',
+};
+
+function noticeText(
+  option: PredictionOption,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+): string | null {
+  const key = option.notice ? NOTICE_KEY[option.notice] : undefined;
+  return key ? t(key) : null;
+}
+
 function ordered(options: PredictionOption[]): PredictionOption[] {
   const rank = (type: string) => {
     const index = OPTION_ORDER.indexOf(type);
@@ -123,43 +150,77 @@ export const PredictionResultsView: React.FC<{ results: PredictionResults | null
           )}
         </div>
       )}
-      {lead && (
-        <article className="cf-glass-box rounded-2xl p-3 sm:p-4">
-          <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">
-            <div className="space-y-2 max-w-2xl">
-              <p className="text-sm font-medium text-cf-primary">{t('prediction.detail.recommended')}</p>
-              <h2 className="text-3xl sm:text-4xl font-semibold text-cf-text tracking-tight">{label(lead.crop)}</h2>
-              <p className="text-sm text-cf-muted">{roleKey(lead.type) ? t(roleKey(lead.type) as MessageKey) : lead.type}</p>
-              {whyKey(lead.type) && (
-                <p className="text-sm sm:text-base text-cf-text leading-relaxed">{t(whyKey(lead.type) as MessageKey)}</p>
-              )}
-            </div>
-            <Metrics option={lead} prominent />
-          </div>
-        </article>
-      )}
+      {lead && <ChoiceCard option={lead} prominent label={label} />}
       {rest.length > 0 && (
         <section className="cf-glass-box rounded-2xl" aria-label={t('prediction.detail.alternatives')}>
           <h2 className="px-5 pt-5 sm:px-6 text-base font-semibold text-cf-text">{t('prediction.detail.alternatives')}</h2>
           <ul className="divide-y divide-cf-primary/10">
-            {rest.map((option) => {
-              const role = roleKey(option.type);
-              const why = whyKey(option.type);
-              return (
-                <li key={option.type} className="px-5 py-5 sm:px-6 space-y-3">
-                  <div className="space-y-1 max-w-2xl">
-                    <p className="text-sm font-medium text-cf-muted">{role ? t(role) : option.type}</p>
-                    <h3 className="text-xl font-semibold text-cf-text">{label(option.crop)}</h3>
-                    {why && <p className="text-sm text-cf-text leading-relaxed">{t(why)}</p>}
-                  </div>
-                  <Metrics option={option} />
-                </li>
-              );
-            })}
+            {rest.map((option) => (
+              <li key={option.type} className="px-5 py-5 sm:px-6">
+                <ChoiceCard option={option} label={label} />
+              </li>
+            ))}
           </ul>
         </section>
       )}
     </div>
+  );
+};
+
+const ChoiceCard: React.FC<{
+  option: PredictionOption;
+  prominent?: boolean;
+  label: (id: string | null | undefined) => string;
+}> = ({ option, prominent = false, label }) => {
+  const { t } = useLanguage();
+  const role = roleKey(option.type);
+  const blank = option.crop == null;
+  const stated = noticeText(option, t);
+  const why = whyKey(option.type);
+  const showWhy = !blank && option.notice !== 'all_lose' && option.notice !== 'only_paying' && option.notice !== 'close_second';
+  const cycle = option.cycle;
+  const cycleLine = cycle && typeof cycle.shortest_days === 'number' && typeof cycle.max_days === 'number'
+    ? t('prediction.detail.notice.cycle', { days: cycle.shortest_days, max: cycle.max_days })
+    : '';
+  const removed = (option.removed_codes ?? [])
+    .map((code) => REMOVED_KEY[code])
+    .filter((key): key is MessageKey => !!key);
+  const body = (
+    <div className="space-y-3 max-w-2xl">
+      {prominent && !blank && <p className="text-sm font-medium text-cf-primary">{t('prediction.detail.recommended')}</p>}
+      {!prominent && <p className="text-sm font-medium text-cf-muted">{role ? t(role) : option.type}</p>}
+      <h2 className={`${blank ? 'text-lg sm:text-xl' : prominent ? 'text-3xl sm:text-4xl tracking-tight' : 'text-xl'} font-semibold text-cf-text`}>
+        {blank ? (stated ?? t('prediction.noCrop')) : label(option.crop)}
+      </h2>
+      {prominent && role && <p className="text-sm text-cf-muted">{t(role)}</p>}
+      {showWhy && why && <p className="text-sm sm:text-base text-cf-text leading-relaxed">{t(why)}</p>}
+      {!blank && stated && <p className="text-sm sm:text-base text-cf-text leading-relaxed">{stated}</p>}
+      {cycleLine && <p className="text-sm text-cf-text leading-relaxed">{cycleLine}</p>}
+      {removed.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-sm text-cf-text leading-relaxed">{t('prediction.detail.notice.removed')}</p>
+          <ul className="list-disc pl-5 text-sm text-cf-muted leading-relaxed">
+            {removed.map((key) => <li key={key}>{t(key)}</li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+  if (!prominent) {
+    return (
+      <div className="space-y-3">
+        {body}
+        {!blank && <Metrics option={option} />}
+      </div>
+    );
+  }
+  return (
+    <article className="cf-glass-box rounded-2xl p-3 sm:p-4">
+      <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">
+        {body}
+        {!blank && <Metrics option={option} prominent />}
+      </div>
+    </article>
   );
 };
 
@@ -168,9 +229,22 @@ const Metrics: React.FC<{ option: PredictionOption; prominent?: boolean }> = ({ 
   const scores = option.scores_pct ?? {};
   const money = option.economics_eur_ha ?? {};
   const water = option.water ?? {};
+  const marginHint = money.source === 'farmer'
+    ? t('prediction.detail.hint.marginFarmer')
+    : money.source === 'mixed'
+      ? t('prediction.detail.hint.marginMixed')
+      : money.source === 'reference'
+        ? t('prediction.detail.hint.marginReference')
+        : t('prediction.detail.hint.margin');
+  const profit = moneyValue(money.margin_eur_ha, locale, t);
   const rows = [
     metric(t('prediction.detail.score.overall'), t('prediction.detail.hint.overall'), score(scores.overall, locale, t)),
-    metric(t('prediction.detail.moneyKey.margin_eur_ha'), t('prediction.detail.hint.margin'), moneyValue(money.margin_eur_ha, locale, t)),
+    metric(
+      t('prediction.detail.moneyKey.margin_eur_ha'),
+      profit ? marginHint : '',
+      profit || (money.price_unofficial === true ? t('prediction.detail.hint.noOfficialPrice') : ''),
+    ),
+    metric(t('prediction.detail.moneyKey.subsidy_eur_ha'), t('prediction.detail.hint.subsidy'), moneyValue(money.subsidy_eur_ha, locale, t)),
     metric(t('prediction.detail.waterKey.gross_m3_ha'), t('prediction.detail.hint.water'), waterValue(water.gross_m3_ha, locale, t)),
     metric(t('prediction.detail.moneyKey.yield_kg_ha'), t('prediction.detail.hint.yield'), yieldValue(money.yield_kg_ha, locale, t)),
   ].filter((row) => row.value);
@@ -181,7 +255,7 @@ const Metrics: React.FC<{ option: PredictionOption; prominent?: boolean }> = ({ 
         <div key={row.label}>
           <dt className="text-xs font-medium text-cf-text">{row.label}</dt>
           <dd className={`${prominent ? 'text-base' : 'text-sm'} font-medium text-cf-text`}>{row.value}</dd>
-          <dd className="text-xs text-cf-muted leading-snug mt-0.5">{row.hint}</dd>
+          {row.hint && <dd className="text-xs text-cf-muted leading-snug mt-0.5">{row.hint}</dd>}
         </div>
       ))}
     </dl>

@@ -50,12 +50,18 @@ export interface PredictionOption {
   why?: string;
   comment?: string;
   scores_pct?: Record<string, number | null> | null;
-  economics_eur_ha?: Record<string, number | string | null> | null;
+  economics_eur_ha?: Record<string, number | string | boolean | null> | null;
   water?: Record<string, number | null> | null;
   nitrogen_kg_ha?: number | null;
   comments?: string[];
   warnings?: string[];
   also_best_for?: string[];
+  /** Why this card is not a plain winner: only_one, no_paying, all_lose, only_paying, close_second, not_in_list, no_history. */
+  notice?: string | null;
+  /** Set when the crop's shortest cycle is longer than the farmer's maximum. It stays in the list. */
+  cycle?: { shortest_days?: number | null; max_days?: number | null } | null;
+  /** Hard-filter codes for the current crop: farmer, season, ph, cold, heat, salinity. */
+  removed_codes?: string[] | null;
 }
 
 export interface PredictionRank {
