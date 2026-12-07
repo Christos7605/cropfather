@@ -229,9 +229,9 @@ const ChoiceCard: React.FC<{
       {!blank && stated && <p className="text-sm sm:text-base text-cf-text leading-relaxed">{stated}</p>}
       {cycleLine && <p className="text-sm text-cf-text leading-relaxed">{cycleLine}</p>}
       {removed.length > 0 && (
-        <div className="space-y-1">
-          <p className="text-sm text-cf-text leading-relaxed">{t('prediction.detail.notice.removed')}</p>
-          <ul className="list-disc pl-5 text-sm text-cf-muted leading-relaxed">
+        <div className="rounded-xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-4 py-3 space-y-1">
+          <p className="text-sm font-medium text-cf-text">{t('prediction.detail.notice.removed')}</p>
+          <ul className="list-disc pl-5 text-sm text-cf-text leading-relaxed">
             {removed.map((key) => <li key={key}>{t(key)}</li>)}
           </ul>
         </div>
@@ -243,8 +243,7 @@ const ChoiceCard: React.FC<{
       <div className="space-y-3">
         {body}
         {!blank && <Metrics option={option} />}
-        {!blank && <Practices option={option} />}
-        {!blank && <ProfitBreakdown option={option} />}
+        {!blank && <DetailGrid option={option} />}
         {!blank && fieldId && option.crop && <UseStrategy fieldId={fieldId} cropId={option.crop} option={option} label={label} />}
       </div>
     );
@@ -254,8 +253,7 @@ const ChoiceCard: React.FC<{
       <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">
         {body}
         {!blank && <Metrics option={option} prominent />}
-        {!blank && <Practices option={option} />}
-        {!blank && <ProfitBreakdown option={option} />}
+        {!blank && <DetailGrid option={option} />}
         {!blank && fieldId && option.crop && <UseStrategy fieldId={fieldId} cropId={option.crop} option={option} label={label} />}
       </div>
     </article>
@@ -381,18 +379,6 @@ const COST_FROM_FARMER: Record<keyof PredictionPractices, string> = {
   protection: 'protection_from_farmer',
 };
 
-const PRACTICE_PHRASE: Record<keyof PredictionPractices, MessageKey> = {
-  seed: 'prediction.detail.practices.seedPhrase',
-  fertilizer: 'prediction.detail.practices.fertilizerPhrase',
-  protection: 'prediction.detail.practices.protectionPhrase',
-};
-
-function joinNames(names: string[], and: string): string {
-  if (names.length <= 1) return names[0] ?? '';
-  if (names.length === 2) return `${names[0]} ${and} ${names[1]}`;
-  return `${names.slice(0, -1).join(', ')} ${and} ${names[names.length - 1]}`;
-}
-
 const Practices: React.FC<{ option: PredictionOption }> = ({ option }) => {
   const { t, locale } = useLanguage();
   const practices = option.practices;
@@ -404,41 +390,59 @@ const Practices: React.FC<{ option: PredictionOption }> = ({ option }) => {
   const typical = groups.filter((group) => !(group.data?.items?.length ?? 0) && money[COST_FROM_FARMER[group.key]] !== true);
   if (!recorded.length && !unnamed.length && !typical.length) return null;
   return (
-    <div className="space-y-2 max-w-2xl">
-      <p className="text-xs font-medium text-cf-text">{t('prediction.detail.practices.title')}</p>
-      {recorded.map((group) => {
-        const items = group.data?.items ?? [];
-        const shown = items.slice(0, PRACTICE_LIMIT);
-        const rest = items.length - shown.length;
-        return (
-          <div key={group.key} className="space-y-0.5">
-            <p className="text-xs font-medium text-cf-text">{t(group.label)}</p>
-            <ul className="text-sm text-cf-muted leading-relaxed">
-              {shown.map((item) => (
-                <li key={item.name}>{practiceLine(item, locale, t)}</li>
-              ))}
-              {rest > 0 && <li>{t('prediction.detail.practices.more', { count: rest })}</li>}
-            </ul>
-          </div>
-        );
-      })}
-      {unnamed.length > 0 && (
-        <p className="text-sm text-cf-muted leading-relaxed">
-          {t('prediction.detail.practices.unnamed', {
-            names: joinNames(unnamed.map((group) => t(PRACTICE_PHRASE[group.key])), t('prediction.detail.practices.and')),
+    <>
+      {recorded.length > 0 && (
+        <section className="min-w-0 rounded-xl border border-cf-border bg-cf-panel/70 px-4 py-3 space-y-2">
+          <h3 className="text-sm font-semibold text-cf-text">{t('prediction.detail.practices.recordedTitle')}</h3>
+          {recorded.map((group) => {
+            const items = group.data?.items ?? [];
+            const shown = items.slice(0, PRACTICE_LIMIT);
+            const rest = items.length - shown.length;
+            return (
+              <div key={group.key} className="space-y-0.5">
+                <p className="text-xs font-medium text-cf-text">{t(group.label)}</p>
+                <ul className="text-sm text-cf-muted leading-relaxed">
+                  {shown.map((item) => (
+                    <li key={item.name}>{practiceLine(item, locale, t)}</li>
+                  ))}
+                  {rest > 0 && <li>{t('prediction.detail.practices.more', { count: rest })}</li>}
+                </ul>
+              </div>
+            );
           })}
-        </p>
+        </section>
       )}
-      {typical.length > 0 && (
-        <p className="text-sm text-cf-muted leading-relaxed">
-          {t('prediction.detail.practices.typical', {
-            names: joinNames(typical.map((group) => t(PRACTICE_PHRASE[group.key])), t('prediction.detail.practices.and')),
-          })}
-        </p>
+      {(typical.length > 0 || unnamed.length > 0) && (
+        <section className="min-w-0 rounded-xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-4 py-3 space-y-2">
+          <h3 className="text-sm font-semibold text-cf-text">{t('prediction.detail.practices.missingTitle')}</h3>
+          {typical.length > 0 && (
+            <div className="space-y-1">
+              <ul className="text-sm text-cf-text leading-relaxed">
+                {typical.map((group) => <li key={group.key}>{t(group.label)}</li>)}
+              </ul>
+              <p className="text-xs text-cf-muted leading-relaxed">{t('prediction.detail.practices.missingNote')}</p>
+            </div>
+          )}
+          {unnamed.length > 0 && (
+            <div className="space-y-1">
+              <ul className="text-sm text-cf-text leading-relaxed">
+                {unnamed.map((group) => <li key={group.key}>{t(group.label)}</li>)}
+              </ul>
+              <p className="text-xs text-cf-muted leading-relaxed">{t('prediction.detail.practices.unnamedNote')}</p>
+            </div>
+          )}
+        </section>
       )}
-    </div>
+    </>
   );
 };
+
+const DetailGrid: React.FC<{ option: PredictionOption }> = ({ option }) => (
+  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+    <Practices option={option} />
+    <ProfitBreakdown option={option} />
+  </div>
+);
 
 function practiceLine(
   item: PracticeItem,
@@ -471,14 +475,16 @@ const SUBSIDY_KIND: Record<string, MessageKey> = {
 const ProfitBreakdown: React.FC<{ option: PredictionOption }> = ({ option }) => {
   const { t, locale } = useLanguage();
   const money = option.economics_eur_ha ?? {};
-  const lines: { label: string; value: string; hint: string }[] = [];
+  const lines: { label: string; value: string; hint: string; amount: number }[] = [];
   const addCost = (label: MessageKey, amountKey: string, farmerKey: string, assumed = false) => {
     const amount = asNumber(money[amountKey]);
     if (amount == null && !assumed) return;
+    const shown = assumed && amount == null ? 0 : amount ?? 0;
     const yours = money[farmerKey] === true;
     lines.push({
       label: t(label),
-      value: moneyValue(assumed && amount == null ? 0 : amount, locale, t),
+      amount: shown,
+      value: moneyValue(shown, locale, t),
       hint: assumed ? t('prediction.detail.breakdown.assumedZero') : yours ? t('prediction.detail.breakdown.yours') : t('prediction.detail.breakdown.typical'),
     });
   };
@@ -490,6 +496,7 @@ const ProfitBreakdown: React.FC<{ option: PredictionOption }> = ({ option }) => 
   if (water != null) {
     lines.push({
       label: t('prediction.detail.breakdown.irrigation'),
+      amount: water,
       value: moneyValue(water, locale, t),
       hint: money.irrigation_from_farmer === true
         ? t('prediction.detail.breakdown.irrigationYours')
@@ -497,36 +504,98 @@ const ProfitBreakdown: React.FC<{ option: PredictionOption }> = ({ option }) => 
     });
   }
   const subsidies = (option.subsidy_lines ?? []).filter((line) => asNumber(line.amount) != null);
-  if (!lines.length && !subsidies.length) return null;
+  const revenue = asNumber(money.revenue_eur_ha);
+  const straw = asNumber(money.straw_eur_ha);
+  const margin = asNumber(money.margin_eur_ha);
+  const spendTotal = lines.reduce((sum, line) => sum + line.amount, 0);
+  const subsidyTotal = subsidies.reduce((sum, line) => sum + Math.round(asNumber(line.amount) ?? 0), 0);
+  const strawShown = straw != null && straw > 0 ? Math.round(straw) : 0;
+  const earnTotal = margin != null
+    ? Math.round(margin) + spendTotal
+    : revenue != null
+      ? Math.round(revenue) + subsidyTotal
+      : subsidyTotal;
+  const harvest = earnTotal - subsidyTotal - strawShown;
+  const income: { key: string; label: string; value: string; hint: string }[] = [];
+  if (revenue != null && harvest !== 0) {
+    income.push({ key: 'harvest', label: t('prediction.detail.breakdown.harvest'), value: moneyValue(harvest, locale, t), hint: '' });
+  }
+  if (strawShown > 0) {
+    income.push({
+      key: 'straw',
+      label: t('prediction.detail.moneyKey.straw_eur_ha'),
+      value: moneyValue(strawShown, locale, t),
+      hint: t('prediction.detail.hint.straw'),
+    });
+  }
+  subsidies.forEach((line, index) => {
+    const parts = subsidyParts(line, t);
+    income.push({
+      key: `${line.code ?? 'subsidy'}-${index}`,
+      label: parts.title,
+      value: moneyValue(Math.round(asNumber(line.amount) ?? 0), locale, t),
+      hint: parts.hint,
+    });
+  });
+  if (!lines.length && !income.length) return null;
   return (
-    <div className="space-y-2 max-w-2xl">
-      <p className="text-xs font-medium text-cf-text">{t('prediction.detail.breakdown.title')}</p>
-      <ul className="space-y-1.5">
-        {lines.map((line) => (
-          <li key={line.label} className="text-sm text-cf-muted leading-snug">
-            <span className="text-cf-text">{line.label}: </span>
-            <span className="tabular-nums">{line.value}</span>
-            <span className="block text-xs">{line.hint}</span>
-          </li>
-        ))}
-        {subsidies.map((line, index) => (
-          <li key={`${line.code ?? 'subsidy'}-${index}`} className="text-sm text-cf-muted leading-snug">
-            <span className="text-cf-text">{subsidyText(line, t)}: </span>
-            <span className="tabular-nums">{moneyValue(line.amount, locale, t)}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <>
+      <p className="text-xs text-cf-muted sm:col-span-2">{t('prediction.detail.breakdown.projected')}</p>
+      {lines.length > 0 && (
+        <MoneyBlock
+          title={t('prediction.detail.breakdown.title')}
+          rows={lines.map((line) => ({ key: line.label, label: line.label, value: line.value, hint: line.hint }))}
+          total={moneyValue(spendTotal, locale, t)}
+          totalLabel={t('prediction.detail.breakdown.total')}
+        />
+      )}
+      {income.length > 0 && (
+        <MoneyBlock
+          title={t('prediction.detail.breakdown.income')}
+          rows={income}
+          total={moneyValue(earnTotal, locale, t)}
+          totalLabel={t('prediction.detail.breakdown.total')}
+        />
+      )}
+    </>
   );
 };
 
-function subsidyText(
+const MoneyBlock: React.FC<{
+  title: string;
+  rows: { key: string; label: string; value: string; hint: string }[];
+  total: string;
+  totalLabel: string;
+}> = ({ title, rows, total, totalLabel }) => (
+  <section className="min-w-0 rounded-xl border border-cf-border bg-cf-panel/70 px-4 py-3 space-y-2">
+    <h3 className="text-sm font-semibold text-cf-text">{title}</h3>
+    <ul className="space-y-2">
+      {rows.map((row) => (
+        <li key={row.key} className="flex items-baseline justify-between gap-4 text-sm">
+          <span className="min-w-0">
+            <span className="text-cf-text">{row.label}</span>
+            {row.hint && <span className="block text-xs text-cf-muted leading-snug">{row.hint}</span>}
+          </span>
+          <span className="shrink-0 tabular-nums font-medium text-cf-text">{row.value}</span>
+        </li>
+      ))}
+    </ul>
+    <div className="flex items-baseline justify-between gap-4 border-t border-cf-border pt-2 text-sm">
+      <span className="font-medium text-cf-text">{totalLabel}</span>
+      <span className="tabular-nums font-semibold text-cf-text">{total}</span>
+    </div>
+  </section>
+);
+
+function subsidyParts(
   line: SubsidyLine,
   t: (key: MessageKey, vars?: Record<string, string | number>) => string,
-): string {
+): { title: string; hint: string } {
   const key = line.kind ? SUBSIDY_KIND[line.kind] : undefined;
-  const code = line.code || '';
-  return key ? t(key, { code }) : t('prediction.detail.moneyKey.subsidy_eur_ha');
+  return {
+    title: line.code || t('prediction.detail.moneyKey.subsidy_eur_ha'),
+    hint: key ? t(key) : '',
+  };
 }
 
 const UseStrategy: React.FC<{

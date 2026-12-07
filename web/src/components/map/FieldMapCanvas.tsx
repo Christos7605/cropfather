@@ -125,6 +125,7 @@ setWorkerUrl(maplibreWorkerUrl);
 const SRC_OUTSIDE = 'fs-outside';
 const SRC_GREECE = 'fs-greece';
 const SRC_FIELDS = 'fs-fields';
+const SRC_FIELD_LABELS = 'fs-field-labels';
 const SRC_NEIGHBOURS = 'fs-neighbours';
 const SRC_SATELLITE = 'fs-satellite';
 const SRC_PARCELS = 'fs-parcels';
@@ -600,15 +601,19 @@ export const FieldMapCanvas = forwardRef<FieldMapHandle, Props>(function FieldMa
         firstSymbolId,
       );
 
+      // One point per field. Labelling the polygon itself repeats the name once per
+      // map tile once the field is large on screen.
+      map.addSource(SRC_FIELD_LABELS, { type: 'geojson', data: EMPTY, promoteId: 'id' });
       map.addLayer({
         id: 'fs-fields-label',
         type: 'symbol',
-        source: SRC_FIELDS,
+        source: SRC_FIELD_LABELS,
         minzoom: 13,
         layout: {
           'text-field': ['get', 'name'],
           'text-font': ['Noto Sans Regular'],
           'text-size': 13,
+          'text-anchor': 'center',
           'text-max-width': 10,
         },
         paint: { 'text-color': '#ffffff', 'text-halo-color': '#1a2325', 'text-halo-width': 1.6 },
@@ -952,6 +957,26 @@ export const FieldMapCanvas = forwardRef<FieldMapHandle, Props>(function FieldMa
         geometry: f.geometry,
       }));
     (map.getSource(SRC_FIELDS) as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    const labels: Feature[] = features.flatMap((feature) => {
+      const field = propsRef.current.fields.find((item) => item.id === feature.properties?.id);
+      const at = field ? fieldLabelPoint(field) : null;
+      if (!at || !feature.properties) return [];
+      return [{ type: 'Feature', id: feature.id, properties: { id: feature.properties.id, name: feature.properties.name }, geometry: { type: 'Point', coordinates: at } }];
+    });
+    (map.getSource(SRC_FIELD_LABELS) as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: labels });
+  };
+
+  const fieldLabelPoint = (field: FieldRecord): [number, number] | null => {
+    if (field.centroid_lon != null && field.centroid_lat != null) return [field.centroid_lon, field.centroid_lat];
+    const ring = field.geometry.coordinates[0];
+    if (!ring?.length) return null;
+    let lon = 0;
+    let lat = 0;
+    for (const [x, y] of ring) {
+      lon += x;
+      lat += y;
+    }
+    return [lon / ring.length, lat / ring.length];
   };
 
   const applyBasemap = (basemap: Basemap) => {

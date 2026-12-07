@@ -358,51 +358,87 @@ export const SeasonsTab: React.FC<{
                 cost.totalHa,
               );
               const margin = result.margin === null ? null : perStremmaEur(result.margin);
+              const practices = PRACTICE_DETAILS.flatMap((d) => {
+                const label = optionLabel(d, s[d.id] as string | null);
+                return label ? [{ id: d.id, title: t(d.titleKey), label }] : [];
+              });
+              const hasChips =
+                seasonSeeds.length > 0 ||
+                showWater ||
+                seasonApps.length > 0 ||
+                seasonProts.length > 0 ||
+                cost.total !== null ||
+                margin !== null;
               return (
-                <li key={s.id} className="cf-glass-box rounded-2xl px-4 sm:px-5 py-4 flex gap-4">
+                <li key={s.id} className="cf-glass-box rounded-2xl px-4 sm:px-5 py-4 flex gap-3 sm:gap-4">
                   <span
                     className="shrink-0 w-1.5 self-stretch rounded-full"
                     style={{ backgroundColor: cropColor(s.crop_id) }}
                     aria-hidden="true"
                   />
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <p className="text-[0.95rem] font-semibold text-cf-text">
-                        {cropName(cropById.get(s.crop_id), language, t('seasons.unknownCrop'))}
-                      </p>
-                      <p className="text-sm text-cf-primary tabular-nums">
-                        {periodLabel(t, locale, s)}
-                        {s.sown_on && s.harvested_on && (
-                          <span className="text-cf-muted">
-                            {' '}
-                            · {t('seasons.period.months', { count: String(monthsBetween(s.sown_on, s.harvested_on)) })}
+                  <div className="flex-1 min-w-0 space-y-3">
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <p className="text-base font-semibold text-cf-text">
+                          {cropName(cropById.get(s.crop_id), language, t('seasons.unknownCrop'))}
+                        </p>
+                        <p className="text-sm text-cf-primary tabular-nums">
+                          {periodLabel(t, locale, s)}
+                          {s.sown_on && s.harvested_on && (
+                            <span className="text-cf-muted">
+                              {' '}
+                              · {t('seasons.period.months', { count: String(monthsBetween(s.sown_on, s.harvested_on)) })}
+                            </span>
+                          )}
+                        </p>
+                        {s.yield_outcome && (
+                          <span className={`px-2 py-0.5 rounded-full border text-xs ${YIELD_TONE[s.yield_outcome]}`}>
+                            {optionLabel(YIELD_DETAIL, s.yield_outcome)}
                           </span>
                         )}
-                      </p>
-                      {s.yield_outcome && (
-                        <span className={`px-2 py-0.5 rounded-full border text-xs ${YIELD_TONE[s.yield_outcome]}`}>
-                          {optionLabel(YIELD_DETAIL, s.yield_outcome)}
-                        </span>
-                      )}
-                      {!s.sown_on && (
+                        {!s.sown_on && (
+                          <button
+                            type="button"
+                            onClick={() => openEditor(s)}
+                            className="px-2 py-0.5 rounded-full border border-cf-primary/40 bg-cf-hero/10 text-xs text-cf-primary hover:bg-cf-hero/20 cursor-pointer"
+                          >
+                            {t('seasons.period.noDates')} · {t('seasons.period.addDates')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="shrink-0 flex items-center -mr-1 -mt-1">
                         <button
                           type="button"
                           onClick={() => openEditor(s)}
-                          className="px-2 py-0.5 rounded-full border border-cf-primary/40 bg-cf-hero/10 text-xs text-cf-primary hover:bg-cf-hero/20 cursor-pointer"
+                          disabled={busyId === s.id}
+                          aria-label={`${t('seasons.edit')} ${periodLabel(t, locale, s)}`}
+                          className="p-2 rounded-lg text-cf-muted hover:text-cf-text hover:bg-cf-hero transition-colors cursor-pointer disabled:opacity-40"
                         >
-                          {t('seasons.period.noDates')} · {t('seasons.period.addDates')}
+                          <Pencil className="w-4 h-4" />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => void remove(s)}
+                          disabled={busyId === s.id}
+                          aria-label={`${t('seasons.delete')} ${periodLabel(t, locale, s)}`}
+                          className="p-2 rounded-lg text-cf-muted hover:text-red-800 hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40"
+                        >
+                          {busyId === s.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                        </button>
+                      </div>
                     </div>
+                    {practices.length > 0 && (
+                      <dl className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-6 gap-y-2.5">
+                        {practices.map((item) => (
+                          <div key={item.id} className="min-w-0">
+                            <dt className="text-xs leading-snug text-cf-muted">{item.title}</dt>
+                            <dd className="text-sm text-cf-text leading-snug">{item.label}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {hasChips && (
                     <div className="flex flex-wrap gap-1.5">
-                      {PRACTICE_DETAILS.map((d) => {
-                        const label = optionLabel(d, s[d.id] as string | null);
-                        return label ? (
-                          <span key={d.id} className="px-2 py-0.5 rounded-md bg-cf-panel border border-cf-border text-xs text-cf-muted">
-                            <span className="text-cf-muted">{t(d.titleKey)}:</span> {label}
-                          </span>
-                        ) : null;
-                      })}
                       {seasonSeeds.length > 0 && (
                         <span className="px-2 py-0.5 rounded-md bg-cf-hero/10 border border-cf-primary/30 text-xs text-cf-muted inline-flex items-center gap-1.5">
                           <Wheat className="w-3 h-3 text-cf-primary" aria-hidden="true" />
@@ -456,27 +492,8 @@ export const SeasonsTab: React.FC<{
                         </span>
                       )}
                     </div>
+                    )}
                     {s.notes && <p className="text-sm text-cf-muted leading-relaxed break-words">{s.notes}</p>}
-                  </div>
-                  <div className="shrink-0 flex flex-col sm:flex-row items-end sm:items-start gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openEditor(s)}
-                      disabled={busyId === s.id}
-                      aria-label={`${t('seasons.edit')} ${periodLabel(t, locale, s)}`}
-                      className="p-2 rounded-lg text-cf-muted hover:text-cf-text hover:bg-cf-hero transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void remove(s)}
-                      disabled={busyId === s.id}
-                      aria-label={`${t('seasons.delete')} ${periodLabel(t, locale, s)}`}
-                      className="p-2 rounded-lg text-cf-muted hover:text-red-800 hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      {busyId === s.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-                    </button>
                   </div>
                 </li>
               );

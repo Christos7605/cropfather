@@ -2,8 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { cropName, todayIso, type Crop, type Season } from '../../lib/seasons';
 
-// The field calendar: one row per year, twelve months, one bar per crop from sowing to harvesτ
-// A crop still in the field runs to today and fades out. Seasons without dates are not drawn
+// The field calendar: one row per year, twelve months, one bar per crop from sowing to harvest.
+// A harvest in a later year gets that year's row. A crop still in the field runs to today and fades out.
+// Seasons without dates are not drawn.
 
 // Crop colours, picked by crop so a crop keeps its colour everywhere
 export const CROP_COLORS = ['#9cc58a', '#e3b55b', '#6fa8d6', '#c9805a', '#9dbcf2', '#c9a3d6', '#b9cc7c', '#e0907a'];
@@ -50,9 +51,13 @@ export const SeasonTimeline: React.FC<Props> = ({ seasons, crops, onPick, draft,
   const dated = seasons.filter((s) => s.sown_on);
   const years = useMemo(() => {
     if (focusYears) return [...focusYears].sort((a, b) => b - a);
-    const first = Math.min(thisYear, ...dated.map((s) => Number(s.sown_on!.slice(0, 4))));
+    const sownYears = dated.map((s) => Number(s.sown_on!.slice(0, 4)));
+    // A winter crop sown this year and harvested next year needs the next row
+    const harvestYears = dated.map((s) => (s.harvested_on ? Number(s.harvested_on.slice(0, 4)) : thisYear));
+    const first = Math.min(thisYear, ...sownYears);
+    const last = Math.max(thisYear, ...harvestYears);
     const all: number[] = [];
-    for (let y = thisYear; y >= first; y--) all.push(y);
+    for (let y = last; y >= first; y--) all.push(y);
     return all;
   }, [dated, focusYears, thisYear]);
   const shown = focusYears || showAll ? years : years.slice(0, DEFAULT_YEARS);
