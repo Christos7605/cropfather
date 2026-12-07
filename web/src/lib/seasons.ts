@@ -784,6 +784,64 @@ export interface SeasonResult {
   margin_eur_stremma: number | null;
 }
 
+export interface SeasonFinance extends SeasonResult {
+  seed_eur_ha: number | null;
+  fertilizer_eur_ha: number | null;
+  crop_protection_eur_ha: number | null;
+  contract_work_eur_ha: number | null;
+  irrigation_eur_ha: number | null;
+  total_cost_eur_ha: number | null;
+  main_revenue_eur_ha: number | null;
+  straw_revenue_eur_ha: number | null;
+  subsidy_eur_ha: number | null;
+  other_income_eur_ha: number | null;
+  n_kg_ha: number | null;
+  p2o5_kg_ha: number | null;
+  k2o_kg_ha: number | null;
+  cost_estimated: boolean;
+}
+
+const FINANCE_NUMBERS = [
+  'revenue_eur_stremma',
+  'total_cost_eur_stremma',
+  'margin_eur_stremma',
+  'seed_eur_ha',
+  'fertilizer_eur_ha',
+  'crop_protection_eur_ha',
+  'contract_work_eur_ha',
+  'irrigation_eur_ha',
+  'total_cost_eur_ha',
+  'main_revenue_eur_ha',
+  'straw_revenue_eur_ha',
+  'subsidy_eur_ha',
+  'other_income_eur_ha',
+  'n_kg_ha',
+  'p2o5_kg_ha',
+  'k2o_kg_ha',
+] as const;
+
+// Same view as listSeasonResults, with the parts behind the totals, so a balance
+// shows the figure the overview already shows
+export async function listSeasonFinance(fieldId: string): Promise<SeasonFinance[]> {
+  const { data, error } = await supabase
+    .from('season_finance')
+    .select(
+      'season_id, crop_id, season_year, sown_on, harvested_on, ongoing, revenue_basis, cost_estimated, revenue_eur_stremma, total_cost_eur_stremma, margin_eur_stremma, seed_eur_ha, fertilizer_eur_ha, crop_protection_eur_ha, contract_work_eur_ha, irrigation_eur_ha, total_cost_eur_ha, main_revenue_eur_ha, straw_revenue_eur_ha, subsidy_eur_ha, other_income_eur_ha, n_kg_ha, p2o5_kg_ha, k2o_kg_ha',
+    )
+    .eq('field_id', fieldId);
+  if (error) throw fail(error);
+  const rows = ((data ?? []) as unknown as SeasonFinance[]).map((row) => {
+    const next = { ...row, cost_estimated: Boolean(row.cost_estimated) };
+    for (const key of FINANCE_NUMBERS) {
+      const value = row[key];
+      (next[key] as number | null) = value == null ? null : Number(value);
+    }
+    return next;
+  });
+  const key = (r: SeasonFinance) => r.sown_on ?? `${r.season_year}-00-00`;
+  return rows.sort((a, b) => (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : b.season_id - a.season_id));
+}
+
 export async function listSeasonResults(fieldId: string): Promise<SeasonResult[]> {
   const { data, error } = await supabase
     .from('season_finance')

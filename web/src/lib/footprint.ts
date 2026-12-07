@@ -139,8 +139,12 @@ function linesFor(
 
 const started = (season: Season, today: string): boolean => season.sown_on != null && season.sown_on <= today;
 
-/** Every started season that has a recorded line, newest first. Null when the factor table cannot be read. */
-export async function fieldFootprint(fieldId: string, areaHa: number | null): Promise<SeasonFootprint[] | null> {
+interface LoadedFootprint {
+  seasons: SeasonFootprint[];
+  energyCrops: Set<string>;
+}
+
+async function loadFootprint(fieldId: string, areaHa: number | null): Promise<LoadedFootprint | null> {
   const rows = await listEmissionFactors();
   if (!rows || rows.length === 0) return null;
   const seasons = await listSeasons(fieldId).catch(() => [] as Season[]);
@@ -148,7 +152,8 @@ export async function fieldFootprint(fieldId: string, areaHa: number | null): Pr
   const candidates = seasons
     .filter((s) => started(s, today))
     .sort((a, b) => (b.sown_on ?? '').localeCompare(a.sown_on ?? ''));
-  if (candidates.length === 0) return [];
+  const energyCrops = new Set(rows.filter((row) => row.crop_id && row.unit === 'mj_per_kg').map((row) => row.crop_id!));
+  if (candidates.length === 0) return { seasons: [], energyCrops };
 
   const ids = candidates.map((s) => s.id);
   const [apps, irrigation, income] = await Promise.all([
@@ -157,15 +162,40 @@ export async function fieldFootprint(fieldId: string, areaHa: number | null): Pr
     listIncome(ids).catch(() => [] as SeasonIncome[]),
   ]);
 
-  return candidates.flatMap((season) => {
-    const lines = linesFor(
-      rows,
+  return {
+    energyCrops,
+    seasons: candidates.map((season) => ({
       season,
-      apps.filter((a) => a.season_id === season.id),
-      irrigation.find((r) => r.season_id === season.id),
-      income.find((r) => r.season_id === season.id),
-      areaHa,
-    );
-    return lines.length > 0 ? [{ season, lines }] : [];
-  });
+      lines: linesFor(
+        rows,
+        season,
+        apps.filter((a) => a.season_id === season.id),
+        irrigation.find((r) => r.season_id === season.id),
+        income.find((r) => r.season_id === season.id),
+        areaHa,
+      ),
+    })),
+  };
+}
+
+/** Every started season that has a recorded line, newest first. Null when the factor table cannot be read. */
+export async function fieldFootprint(fieldId: string, areaHa: number | null): Promise<SeasonFootprint[] | null> {
+  const loaded = await loadFootprint(fieldId, areaHa);
+  if (!loaded) return null;
+  return loaded.seasons.filter((row) => row.lines.length > 0);
+}
+
+export interface BalanceFigures {
+  linesBySeason: Map<number, FootprintLine[]>;
+  energyCrops: ReadonlySet<string>;
+}
+
+/** Started seasons, including those with no carbon line yet, plus the crops that have a harvest-energy factor. */
+export async function balanceFigures(fieldId: string, areaHa: number | null): Promise<BalanceFigures | null> {
+  const loaded = await loadFootprint(fieldId, areaHa);
+  if (!loaded) return null;
+  return {
+    linesBySeason: new Map(loaded.seasons.map((row) => [row.season.id, row.lines])),
+    energyCrops: loaded.energyCrops,
+  };
 }

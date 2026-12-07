@@ -16,6 +16,7 @@ import {
   Ruler,
   Sprout,
   LineChart,
+  Scale,
   Spline,
   Trash2,
   Waves,
@@ -58,7 +59,7 @@ import { SeasonsTab } from '../components/field/SeasonsTab';
 import { QuestionnaireTab } from '../components/field/QuestionnaireTab';
 import { WeatherPanel } from '../components/field/WeatherPanel';
 import { SeasonResultsCard } from '../components/field/SeasonResultsCard';
-import { FieldFootprint } from '../components/field/FieldFootprint';
+import { FieldBalance } from '../components/field/FieldBalance';
 import { PredictionsTab } from '../components/field/PredictionsTab';
 
 // One field, everything about it: /fields/:fieldId?tab=overview|weather|history|predictions|questionnaire
@@ -67,11 +68,12 @@ import { PredictionsTab } from '../components/field/PredictionsTab';
 
 const FieldsMap = lazy(() => import('../components/field/FieldsMap'));
 
-type Tab = 'overview' | 'weather' | 'history' | 'predictions' | 'questionnaire';
+type Tab = 'overview' | 'weather' | 'history' | 'balance' | 'predictions' | 'questionnaire';
 const TABS: { id: Tab; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', icon: LandPlot },
   { id: 'weather', icon: CloudSun },
   { id: 'history', icon: Sprout },
+  { id: 'balance', icon: Scale },
   { id: 'predictions', icon: LineChart },
   { id: 'questionnaire', icon: ClipboardList },
 ];
@@ -103,7 +105,7 @@ export const FieldPage: React.FC = () => {
 
   const rawTab = params.get('tab');
   const tab: Tab =
-    rawTab === 'weather' || rawTab === 'history' || rawTab === 'predictions' || rawTab === 'questionnaire'
+    rawTab === 'weather' || rawTab === 'history' || rawTab === 'balance' || rawTab === 'predictions' || rawTab === 'questionnaire'
       ? rawTab
       : 'overview';
 
@@ -347,6 +349,13 @@ export const FieldPage: React.FC = () => {
             }
           />
         )}
+        {tab === 'balance' && (
+          <FieldBalance
+            fieldId={field.id}
+            areaHa={field.area_ha}
+            cropLabel={(id) => cropName(cropById.get(id), language, t('seasons.unknownCrop'))}
+          />
+        )}
         {tab === 'predictions' && <PredictionsTab fieldId={field.id} crops={crops} />}
         {tab === 'questionnaire' && <QuestionnaireTab fieldId={field.id} />}
       </div>
@@ -587,7 +596,6 @@ const Overview: React.FC<OverviewProps> = ({
         </div>
 
         <SeasonResultsCard fieldId={field.id} cropLabel={cropLabel} onOpenHistory={() => onOpenTab('history')} />
-        <FieldFootprint fieldId={field.id} areaHa={field.area_ha} cropLabel={cropLabel} />
       </div>
 
       {/* Right: what we know about it */}
