@@ -7,6 +7,7 @@ import {
   STREMMA_PER_HA,
   perStremmaEur,
   seasonRevenue,
+  todayIso,
   type Crop,
   type IncomeInput,
   type Revenue,
@@ -172,11 +173,12 @@ export const IncomeSection: React.FC<Props> = ({
   if (!crop) {
     return <Notice icon={Info} text={t('seasons.income.chooseCrop')} />;
   }
-  if (season.sown_on && !season.harvested_on) {
+  const harvestAhead = Boolean(season.harvested_on && season.harvested_on > todayIso());
+  if ((season.sown_on && !season.harvested_on) || harvestAhead || (season.sown_on && season.sown_on > todayIso())) {
     return (
       <div className="space-y-5">
         {extraField}
-        <Notice icon={Clock} text={t('seasons.income.ongoing')} />
+        <Notice icon={Clock} text={t(season.sown_on && !season.harvested_on ? 'seasons.income.ongoing' : 'seasons.income.planned')} />
       </div>
     );
   }

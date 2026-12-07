@@ -120,6 +120,7 @@ export const PredictionField: React.FC = () => {
           <PredictionRun
             key={session.runId}
             userId={userId}
+            fieldId={fieldId}
             runId={session.runId}
             live={session.live}
             name={name}
@@ -181,13 +182,14 @@ function formatObserved(iso: string | null, locale: string): string {
 
 const PredictionRun: React.FC<{
   userId: string;
+  fieldId: string;
   runId: string;
   live: boolean;
   name: string;
   canPredict: boolean;
   predicting: boolean;
   onPredictAgain: () => void;
-}> = ({ userId, runId, live, name, canPredict, predicting, onPredictAgain }) => {
+}> = ({ userId, fieldId, runId, live, name, canPredict, predicting, onPredictAgain }) => {
   const { t, locale } = useLanguage();
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>(live ? 'ndvi' : 'done');
@@ -467,7 +469,7 @@ const PredictionRun: React.FC<{
         </section>
       )}
 
-      {phase === 'done' && savedReady && <PredictionResultsView results={results} />}
+      {phase === 'done' && savedReady && <PredictionResultsView results={results} fieldId={fieldId} />}
       {phase === 'done' && !savedReady && <p className="text-sm text-cf-muted">{t('prediction.loading')}</p>}
       {phase === 'done' && (
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">

@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, ChevronRight, ClipboardList, MapPin, Sprout } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronRight, ClipboardList, MapPin, Sprout } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { describeError, listMyFields, type FieldRecord } from '../lib/fields';
 import { fieldPath, surveyProgress } from '../lib/fieldStatus';
 import { isFarmQuestionnaireComplete, loadFarmResponse } from '../lib/questionnaire';
+import { PAGE_SIZE, Pager, pageCount, pageSlice } from '../components/Pager';
 import {
   choosePrediction,
   clearRunningPrediction,
@@ -34,6 +35,7 @@ export const Prediction: React.FC = () => {
   const [startingId, setStartingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workerDown, setWorkerDown] = useState(false);
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
     if (!userId) return;
@@ -114,12 +116,11 @@ export const Prediction: React.FC = () => {
           <p className="text-sm sm:text-base text-cf-muted leading-relaxed max-w-2xl">{t('prediction.intro')}</p>
         </div>
 
-        <div className="space-y-3 max-w-2xl">
-          <div className="cf-glass-sage rounded-2xl px-5 py-4">
-            <p className="text-sm text-cf-text leading-relaxed">{t('prediction.disclaimer')}</p>
-          </div>
-          <div className="cf-glass-sage rounded-2xl px-5 py-4">
-            <p className="text-sm text-cf-text leading-relaxed">{t('prediction.emptyFieldNotice')}</p>
+        <div className="rounded-2xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-5 py-4 flex gap-3">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#8A6A2F]" aria-hidden="true" />
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-8 min-w-0">
+            <p className="text-sm text-cf-text leading-relaxed lg:flex-1">{t('prediction.disclaimer')}</p>
+            <p className="text-sm text-cf-text leading-relaxed lg:flex-1">{t('prediction.emptyFieldNotice')}</p>
           </div>
         </div>
 
@@ -174,8 +175,9 @@ export const Prediction: React.FC = () => {
                 </Link>
               </div>
             ) : (
+              <div className="space-y-3">
               <ul className="cf-glass-box rounded-2xl overflow-hidden divide-y divide-cf-border">
-                {fields.map((field) => {
+                {pageSlice(fields, page).map((field) => {
                   const survey = surveyProgress(field);
                   const ready = survey.state === 'done';
                   const isRunning = running?.fieldId === field.id;
@@ -250,6 +252,8 @@ export const Prediction: React.FC = () => {
                   );
                 })}
               </ul>
+              <Pager page={Math.min(page, pageCount(fields.length, PAGE_SIZE))} pages={pageCount(fields.length, PAGE_SIZE)} onPage={setPage} />
+              </div>
             )}
           </>
         )}

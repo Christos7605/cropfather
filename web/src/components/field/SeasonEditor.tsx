@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CalendarRange,
   Check,
@@ -236,7 +237,6 @@ export const SeasonEditor: React.FC<Props> = ({
     if (!cropId) return { key: 'seasons.invalid.crop' };
     if (!sown) return { key: 'seasons.invalid.sown' };
     if (!ongoing && !harvested) return { key: 'seasons.invalid.harvested' };
-    if (sown > today || (!ongoing && harvested > today)) return { key: 'seasons.invalid.future' };
     if (!ongoing && harvested <= sown) return { key: 'seasons.invalid.order' };
     if (!ongoing && daysBetween(sown, harvested) > MAX_SEASON_DAYS) return { key: 'seasons.invalid.tooLong' };
     const hit = findOverlap(sown, end, others);
@@ -247,7 +247,7 @@ export const SeasonEditor: React.FC<Props> = ({
         : { key: 'seasons.invalid.overlapOpen', vars: { crop: name, date: fullDate(hit.sown_on!, locale) } };
     }
     return null;
-  }, [cropId, sown, harvested, ongoing, end, today, others, cropById, language, locale, t]);
+  }, [cropId, sown, harvested, ongoing, end, others, cropById, language, locale, t]);
 
   const fertProblems = ferts.some((f) => Object.keys(validateFert(f)).length > 0);
   const protProblems = prots.some((p) => Object.keys(validateProt(p)).length > 0);
@@ -327,7 +327,8 @@ export const SeasonEditor: React.FC<Props> = ({
   }, [sown, end, today]);
 
   // Steps
-  const practiceDetails = SEASON_DETAILS.filter((d) => !(ongoing && d.id === 'yield_outcome'));
+  const notHarvested = ongoing || (Boolean(harvested) && harvested > today);
+  const practiceDetails = SEASON_DETAILS.filter((d) => !(notHarvested && d.id === 'yield_outcome'));
   const practicesAnswered = practiceDetails.filter((d) => isAnswered((details[d.id as keyof Details] as AnswerValue | null) ?? undefined)).length;
 
   const goTo = (i: number) => {
@@ -364,7 +365,7 @@ export const SeasonEditor: React.FC<Props> = ({
         sown_on: sown,
         harvested_on: end,
         ...details,
-        yield_outcome: ongoing ? null : details.yield_outcome,
+        yield_outcome: notHarvested ? null : details.yield_outcome,
         extra_cost_eur_ha: extraEurHa,
       };
       const saved = await saveSeason(
@@ -525,7 +526,6 @@ export const SeasonEditor: React.FC<Props> = ({
                       id="fs-season-sown"
                       type="date"
                       value={sown}
-                      max={today}
                       onChange={(e) => {
                         setSown(e.target.value);
                         touch();
@@ -543,7 +543,6 @@ export const SeasonEditor: React.FC<Props> = ({
                       type="date"
                       value={ongoing ? '' : harvested}
                       min={sown || undefined}
-                      max={today}
                       disabled={ongoing}
                       onChange={(e) => {
                         setHarvested(e.target.value);
@@ -554,6 +553,16 @@ export const SeasonEditor: React.FC<Props> = ({
                     />
                   </div>
                 </div>
+
+                {sown > today && (
+                  <p className="text-sm text-cf-muted leading-relaxed">{t('seasons.plan.future')}</p>
+                )}
+                {details.notes && (
+                  <div className="rounded-xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-4 py-3 flex gap-2.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#8A6A2F]" aria-hidden="true" />
+                    <p className="text-sm text-cf-text leading-relaxed whitespace-pre-line">{details.notes}</p>
+                  </div>
+                )}
 
                 <label className="flex items-center gap-2.5 text-sm text-cf-muted cursor-pointer w-fit">
                   <input

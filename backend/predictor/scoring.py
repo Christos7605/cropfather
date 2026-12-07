@@ -11,7 +11,7 @@ Scores are 0-100 % (100 = best). Money is € per hectare for the coming season.
 import json
 from pathlib import Path
 
-from economics import _crop_rows, latest_season, margin_breakdown
+from economics import _crop_rows, margin_breakdown
 
 PROFILES_PATH = Path(__file__).parent / "model_data/crop_profiles.json"
 
@@ -19,8 +19,6 @@ SEASON_TEMP_MARGIN_C = 5        # a coldest/warmest month closer than this to th
 MARGIN_SCALE_EUR_HA = (-300, 1200)   # margin that scores 0 % .. 100 % economically
 # A crop that needs twice the farmer's maximum cycle keeps 65 % of its mixed score.
 CYCLE_PENALTY = 0.35
-# Mixed shows the runner-up when it is this close (0-1 score) to the financial winner.
-CLOSE_GAP = 0.08
 
 # Model names in crops.json differ from the catalogue ids the seasons and the subsidy tables use.
 DB_OF = {
@@ -184,27 +182,26 @@ def field_context(field_info, farmer, salinity_result):
 def field_economics(row, water_row, seasons, crop_db, crop_ref, rel_yield):
     """One crop's margin for the page.
 
-    Revenue, the reference costs and the subsidy rules come from economics.margin_breakdown.
-    A cost category the farmer filled in for this crop is already in that breakdown.
-    Irrigation is the farmer's figure when they gave one. Otherwise it is the water bill
-    calculated for this season. If neither exists, the profit is left empty: missing water
-    is not free. An extra cost the farmer typed on that season is added too.
+    Revenue, costs and the subsidy rules come from economics.margin_breakdown.
+    A disclosed harvest and price for this crop on this field are already in that
+    breakdown. Otherwise it uses the reference yield (scaled by the relative yield)
+    and the reference price. Irrigation is the farmer's mean when they gave one.
+    Otherwise it is the water bill calculated for this season. If neither exists,
+    the profit is left empty. An extra cost is the mean of the seasons that have one.
 
-    The subsidy is the amount the rules pay for growing this crop after the field's previous
-    crop. The subsidy written on an old season is what that season received, so it is not
-    copied onto the next crop.
+    The subsidy is the amount the rules pay for growing this crop after the field's
+    previous crop. The subsidy written on an old season is not copied onto the next crop.
     """
+    del seasons, crop_ref, rel_yield
     if not row:
         return None, [f"no reference data for {crop_db}"]
-    # A mock or missing price must not become a profit. Yield and the subsidy still stand.
-    unofficial = row.get("revenue_eur_ha") is None
+    unofficial = bool(row.get("price_unofficial"))
     costs = dict(row["costs_eur_ha"])
-    season = latest_season(seasons, crop_db, with_costs=True)
-    reported = (season or {}).get("costs") or {}
+    farmer_keys = set(row.get("farmer_keys") or [])
     notes = []
     basis = row.get("cost_basis") or "reference"
     water_known = True
-    if reported.get("irrigation_eur_ha") is None:
+    if "irrigation_eur_ha" not in farmer_keys:
         calculated = (water_row or {}).get("cost_eur_ha")
         if calculated is None:
             water_known = False
@@ -212,44 +209,122 @@ def field_economics(row, water_row, seasons, crop_db, crop_ref, rel_yield):
             costs["irrigation_eur_ha"] = float(calculated)
             basis = "mixed"
             notes.append("irrigation is the water calculated for this season")
-    latest = latest_season(seasons, crop_db)
-    extra = ((latest or {}).get("costs") or {}).get("extra_eur_ha")
-    if extra is None:
-        extra = reported.get("extra_eur_ha")
-    if extra is not None:
+    extra = row.get("extra_eur_ha")
+    if isinstance(extra, (int, float)) and not isinstance(extra, bool):
         costs["extra_eur_ha"] = float(extra)
     total = sum(float(v) for v in costs.values())
-    revenue = None if unofficial else float(row["revenue_eur_ha"])
+    revenue = None if unofficial or row.get("revenue_eur_ha") is None else float(row["revenue_eur_ha"])
     subsidy = float(row.get("subsidy_eur_ha") or 0)
-    yc = 1.0 if rel_yield is None else float(rel_yield)
-    base_yield = None if not crop_ref or crop_ref.get("yield_kg_ha") is None else float(crop_ref["yield_kg_ha"])
-    yield_kg = None if base_yield is None else round(base_yield * yc)
-    price = None if unofficial or not crop_ref or crop_ref.get("price_eur_kg") is None else float(crop_ref["price_eur_kg"])
     margin = None if unofficial or not water_known or revenue is None else round(revenue + subsidy - total, 2)
     if basis == "farmer":
         notes.append("uses your costs for every category you can fill in")
     elif basis == "mixed":
-        notes.append("uses your costs where you filled them in, and reference costs for the rest")
+        notes.append("uses your costs where you filled them in, and typical costs for the rest")
     else:
-        notes.append("uses reference costs; this crop has no costs filled in on this field")
+        notes.append("uses typical costs; this crop has no costs filled in on this field")
+    if row.get("yield_source") == "farmer":
+        notes.append("harvest is the mean of your seasons of this crop")
+    if row.get("price_source") == "farmer":
+        notes.append("price is the mean of your seasons of this crop")
     if unofficial:
-        notes.append("no official price, so the profit is not calculated")
+        notes.append("no official price and no price from you, so the profit is not calculated")
+    if row.get("contract_assumed_zero"):
+        notes.append("contract work is counted as 0 because it was not filled in")
     notes.append(f"subsidy from the rules: {round(subsidy)} €/ha")
+    straw = row.get("straw_eur_ha")
     return {
-        "yield_kg_ha": yield_kg,
-        "price_eur_kg": price,
+        "yield_kg_ha": row.get("yield_kg_ha"),
+        "yield_source": row.get("yield_source"),
+        "price_eur_kg": row.get("price_eur_kg"),
+        "price_source": row.get("price_source"),
         "price_unofficial": unofficial,
+        "straw_eur_ha": straw if isinstance(straw, (int, float)) and not isinstance(straw, bool) and straw else None,
         "revenue_eur_ha": None if revenue is None else round(revenue),
+        "seed_eur_ha": round(costs.get("seed_eur_ha") or 0),
         "fertiliser_eur_ha": round(costs.get("fertilizer_eur_ha") or 0),
+        "protection_eur_ha": round(costs.get("crop_protection_eur_ha") or 0),
+        "contract_eur_ha": round(costs.get("contract_work_eur_ha") or 0),
         "water_cost_eur_ha": None if not water_known else round(costs.get("irrigation_eur_ha") or 0),
         "costs_eur_ha": round(total) if water_known else None,
         "subsidy_eur_ha": round(subsidy),
+        "subsidy_lines": row.get("subsidy_lines") or [],
         "margin_eur_ha": margin,
         "source": basis,
+        "contract_assumed_zero": bool(row.get("contract_assumed_zero")),
+        "seed_from_farmer": "seed_eur_ha" in farmer_keys,
+        "fertilizer_from_farmer": "fertilizer_eur_ha" in farmer_keys,
+        "protection_from_farmer": "crop_protection_eur_ha" in farmer_keys,
+        "contract_from_farmer": "contract_work_eur_ha" in farmer_keys,
+        "irrigation_from_farmer": "irrigation_eur_ha" in farmer_keys,
+        "practices": row.get("practices"),
     }, notes
 
 
 # ----------------------------------------------------------------------- score one crop --
+N_ANSWER_FACTOR = {"none": 0.0, "low": 0.5, "normal": 1.0, "high": 1.5}
+N_ANSWER_FALLBACK_KG = 80.0
+
+
+def rotation_score(name, previous, genus, profiles):
+    """0 same crop, 0.4 same genus (or family, when genus is missing), 1 a real change. None with no history."""
+    if previous is None:
+        return None, None
+    if name == previous:
+        return 0.0, "same"
+    this_genus = (genus or {}).get(name)
+    last_genus = (genus or {}).get(previous)
+    if this_genus and last_genus:
+        if this_genus == last_genus:
+            return 0.4, "genus"
+        return 1.0, "good"
+    last_family = ((profiles or {}).get(previous) or {}).get("family")
+    this_family = ((profiles or {}).get(name) or {}).get("family")
+    if last_family and this_family and last_family == this_family:
+        return 0.4, "family"
+    return 1.0, "good"
+
+
+def nitrogen_for(name, profile, seasons):
+    """kg/ha, source, and the qualitative answer when that is what was used.
+
+    Product rates on this crop come first. Then the latest nitrogen answer
+    (none, low, normal, high), scaled against the reference rate. Otherwise the
+    reference rate itself.
+    """
+    profile = profile or {}
+    ref = profile.get("n_kg_ha")
+    ref_kg = float(ref) if isinstance(ref, (int, float)) and not isinstance(ref, bool) else None
+    matching = [season for season in seasons if season.get("crop_id") == db_id(name)]
+    product = []
+    for season in matching:
+        total, found = 0.0, False
+        for item in season.get("fertilizers") or []:
+            if not isinstance(item, dict):
+                continue
+            rate, pct = item.get("rate_kg_ha"), item.get("n_pct")
+            if isinstance(rate, bool) or isinstance(pct, bool):
+                continue
+            if isinstance(rate, (int, float)) and isinstance(pct, (int, float)):
+                total += float(rate) * float(pct) / 100.0
+                found = True
+        if found:
+            product.append(total)
+    if product:
+        return round(sum(product) / len(product), 1), "farmer", None
+    answers = []
+    ordered = sorted(matching, key=lambda season: (season.get("season_year") or 0, season.get("sown_on") or ""))
+    for season in ordered:
+        answer = season.get("nitrogen")
+        if answer in N_ANSWER_FACTOR:
+            answers.append(answer)
+    if answers:
+        base = ref_kg if ref_kg is not None else N_ANSWER_FALLBACK_KG
+        return round(min(250.0, base * N_ANSWER_FACTOR[answers[-1]]), 1), "farmer", answers[-1]
+    if ref_kg is not None:
+        return ref_kg, "reference", None
+    return None, "reference", None
+
+
 def assess(name, crop, profile, ctx, water_row, farmer, previous):
     """All sub-scores (0..1) of one crop, plus the reasons behind them as short comments."""
     v = {k: val for k, (val, _) in ctx.items()}
@@ -291,18 +366,15 @@ def assess(name, crop, profile, ctx, water_row, farmer, previous):
         comments.append("rain covers the crop's water need" if w["net_mm"] < 10 else
                         f"needs about {w['gross_m3_ha']} m3/ha of irrigation ({100 * irrigation_share:.0f}% of its water)")
 
-    # --- rotation (with last season's crop)
-    last_family = (farmer.get("_profiles", {}).get(previous) or {}).get("family")
-    if previous is None:
-        rotation = None
-    elif name == previous:
-        rotation = 0.0
+        # --- rotation (genus when the catalogue has it, family when it does not)
+    rotation, rotation_kind = rotation_score(name, previous, farmer.get("_genus"), farmer.get("_profiles"))
+    if rotation_kind == "same":
         warnings.append("same crop as last season: higher pest / disease and soil-fatigue risk")
-    elif last_family and profile.get("family") == last_family:
-        rotation = 0.4
+    elif rotation_kind == "genus":
+        comments.append(f"same genus as last season's {previous}: a weak rotation")
+    elif rotation_kind == "family":
         comments.append(f"same crop family as last season's {previous}")
-    else:
-        rotation = 1.0
+    elif rotation_kind == "good":
         comments.append(f"good rotation after {previous}")
     if profile.get("family") == "legume":
         comments.append("legume: fixes its own nitrogen and leaves some for the next crop")
@@ -333,10 +405,10 @@ def assess(name, crop, profile, ctx, water_row, farmer, previous):
     risk = mean([temp_risk, frost_risk, water_risk, salt_risk])
 
     # --- environment
-    n = profile.get("n_kg_ha")
+    n_kg, n_source, n_answer = nitrogen_for(name, profile, farmer.get("seasons") or [])
     environment = {
         "water": None if irrigation_share is None else 1 - irrigation_share,
-        "nitrogen": None if n is None else clip(1 - n / 250),
+        "nitrogen": None if n_kg is None else clip(1 - n_kg / 250),
         "rotation": rotation,
     }
 
@@ -350,6 +422,7 @@ def assess(name, crop, profile, ctx, water_row, farmer, previous):
 
     return {"rel_yield": rel_yield, "climate": climate, "salinity": salinity, "risk": risk,
             "environment": environment, "work": work, "machinery": machinery,
+            "nitrogen_kg_ha": n_kg, "nitrogen_source": n_source, "nitrogen_answer": n_answer,
             "comments": comments, "warnings": warnings}
 
 
@@ -366,9 +439,11 @@ NOTICE_TEXT = {
 
 
 def choose_cards(candidates, rows):
-    """Financial is the highest margin. Environmental is the best land score among crops that do not
-    lose money. Mixed is the weighted score, or the runner-up when that score ties the financial
-    winner and another crop is close. One survivor does not fill the other two cards."""
+    """Each card is the best crop for that goal. The same crop can win more than one.
+
+    Financial is the highest margin. Environmental is the best land score among crops that do
+    not lose money: a crop with no margin can still win it, a calculated loss cannot. Mixed is
+    the highest weighted score, with no runner-up substituted in."""
     def margin(name):
         return (rows[name]["economics"] or {}).get("margin_eur_ha")
 
@@ -378,7 +453,7 @@ def choose_cards(candidates, rows):
 
     if not candidates:
         return {"economic": None, "environmental": None, "mix": None,
-                "economic_notice": None, "environmental_notice": "only_one", "mix_notice": "only_one"}
+                "economic_notice": None, "environmental_notice": None, "mix_notice": None}
 
     known = [margin(name) for name in candidates if margin(name) is not None]
     economic = max(
@@ -386,28 +461,18 @@ def choose_cards(candidates, rows):
         key=lambda name: (margin(name) is not None, margin(name) if margin(name) is not None else score(name, "economic")),
     )
     economic_notice = "all_lose" if known and max(known) < 0 else None
-    if len(candidates) == 1:
-        return {"economic": economic, "environmental": None, "mix": None,
-                "economic_notice": economic_notice, "environmental_notice": "only_one", "mix_notice": "only_one"}
 
-    paying = [name for name in candidates if margin(name) is not None and margin(name) >= 0]
-    if paying:
-        environmental = max(paying, key=lambda name: score(name, "environmental"))
-        environmental_notice = "only_paying" if len(paying) == 1 else None
+    eligible = [name for name in candidates if margin(name) is None or margin(name) >= 0]
+    if eligible:
+        environmental = max(eligible, key=lambda name: score(name, "environmental"))
+        environmental_notice = "only_paying" if len(eligible) == 1 and len(candidates) > 1 else None
     else:
         environmental, environmental_notice = None, "no_paying"
 
     mix = max(candidates, key=lambda name: score(name, "overall"))
-    mix_notice = None
-    if mix == economic:
-        second = max((name for name in candidates if name != mix), key=lambda name: score(name, "overall"))
-        winner = rows[mix]["overall"] or 0
-        runner = rows[second]["overall"] or 0
-        if winner - runner <= CLOSE_GAP:
-            mix, mix_notice = second, "close_second"
     return {"economic": economic, "environmental": environmental, "mix": mix,
             "economic_notice": economic_notice, "environmental_notice": environmental_notice,
-            "mix_notice": mix_notice}
+            "mix_notice": None}
 
 
 # --------------------------------------------------------------------- the whole model --
@@ -418,7 +483,11 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
         raise RuntimeError("The crop prices and subsidies were not loaded.")
     profiles = {k: v for k, v in json.loads(Path(profiles_path).read_text(encoding="utf-8")).items()
                 if not k.startswith("_")}
-    farmer = {**farmer, "_profiles": profiles}
+    genus = {}
+    for crop in _crop_rows(reference):
+        if crop.get("genus"):
+            genus[model_id(crop["id"])] = crop["genus"]
+    farmer = {**farmer, "_profiles": profiles, "_genus": genus}
     ctx = field_context(field_info, farmer, salinity_result)
     v = {k: val for k, (val, _) in ctx.items()}
     removed_codes = removed_codes or {}
@@ -496,15 +565,22 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
             return {"type": kind, "title": title, "crop": None, "why": why, "notice": notice, "comment": text}
         scored = rows[name]
         same = [key for key, chosen in choice.items() if chosen == name and key != kind and not key.endswith("_notice")]
+        economics = dict(scored["economics"]) if scored["economics"] else None
+        practices = economics.pop("practices", None) if economics else None
+        subsidy_lines = economics.pop("subsidy_lines", None) if economics else None
         out = {
             "type": kind, "title": title, "crop": name, "why": why,
             "scores_pct": {"overall": pct(scored["overall"]), "economic": pct(scored["economic"]),
                            "environmental": pct(scored["environmental"]), "practical": pct(scored["practical"]),
                            "expected_yield_of_potential": pct(scored["rel_yield"]), "risk": pct(scored["risk"])},
-            "economics_eur_ha": scored["economics"],
+            "economics_eur_ha": economics,
+            "practices": practices,
+            "subsidy_lines": subsidy_lines,
             "water": {key: (water.get(name) or {}).get(key) for key in ("etc_mm", "eff_rain_mm", "net_mm", "gross_m3_ha",
                                                                          "cost_eur_ha")},
-            "nitrogen_kg_ha": (profiles.get(name) or {}).get("n_kg_ha"),
+            "nitrogen_kg_ha": scored.get("nitrogen_kg_ha"),
+            "nitrogen_source": scored.get("nitrogen_source"),
+            "nitrogen_answer": scored.get("nitrogen_answer"),
             "comments": scored["comments"], "warnings": list(scored["warnings"]),
         }
         if scored.get("cycle"):
@@ -553,9 +629,12 @@ def build_recommendations(pruned_crops, all_crops, field_info, farmer, water, wa
                      "margin_eur_ha": (rows[n]["economics"] or {}).get("margin_eur_ha")}
                     for n in sorted(candidates, key=lambda n: rows[n]["overall"] or 0, reverse=True)],
         "removed_by_pruning": removed,
-        "notes": ["Yield and price are the reference figures. Your own cost is used for each category you filled in.",
+        "notes": ["Harvest and price are the mean of your seasons of that crop when you wrote them, otherwise the reference.",
+                  "Each cost is the mean of your seasons of that crop. A category you left empty uses a typical cost, and no product is named.",
                   "The subsidy is what the rules pay for this crop after the previous one, not the subsidy written on an old season.",
                   "Irrigation uses your figure when you gave one, otherwise the water calculated for this season.",
+                  "Contract work you left empty is counted as 0, so the profit is an upper bound.",
+                  "Rotation prefers a change of genus. Nitrogen uses your fertiliser or your answer when you gave one.",
                   "A crop longer than your maximum cycle is marked down on the mixed score. It is not removed.",
                   "Scores compare the crops with each other; they are not absolute grades."],
     }

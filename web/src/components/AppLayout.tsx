@@ -17,12 +17,11 @@ const SECTION_KEYS = {
 } as const;
 
 export const AppLayout: React.FC = () => {
-  const { profile, isAnonymous, signOut } = useAuth();
+  const { isAnonymous, signOut } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const displayName = isAnonymous ? t('common.guest') : profile?.display_name ?? t('common.farmer');
   const path = location.pathname;
   const sectionKey = path.endsWith('/questionnaire')
     ? 'nav.questionnaire'
@@ -33,17 +32,11 @@ export const AppLayout: React.FC = () => {
         : SECTION_KEYS[path as keyof typeof SECTION_KEYS];
   const sectionLabel = sectionKey ? t(sectionKey) : 'Field Shift';
 
-  const onMap = location.pathname === '/map';
-  const onProfile = location.pathname === '/profile';
-  const switchTo = onMap
-    ? { path: '/dashboard', label: t('nav.dashboard'), Icon: LayoutDashboard }
-    : { path: '/map', label: t('nav.map'), Icon: MapIcon };
-  const places = onProfile
-    ? [
-        { path: '/map', label: t('nav.map'), Icon: MapIcon },
-        { path: '/dashboard', label: t('nav.dashboard'), Icon: LayoutDashboard },
-      ]
-    : [switchTo];
+  const places = [
+    { path: '/dashboard', label: t('nav.dashboard'), Icon: LayoutDashboard },
+    { path: '/map', label: t('nav.map'), Icon: MapIcon },
+    { path: '/profile', label: t('nav.profile'), Icon: UserIcon },
+  ];
 
   const handleSignOut = async () => {
     if (!confirmLeave()) return;
@@ -63,7 +56,7 @@ export const AppLayout: React.FC = () => {
       <header className={SITE_HEADER_CLASS}>
         <div className="w-full flex items-center justify-between">
           <Link
-            to="/"
+            to="/dashboard"
             className="flex items-center gap-3 group cursor-pointer min-w-0"
             onClick={(e) => {
               if (!confirmLeave()) e.preventDefault();
@@ -71,36 +64,34 @@ export const AppLayout: React.FC = () => {
           >
             <BrandMark />
             <span className="leading-tight min-w-0">
-              <span className="cf-brand-title text-xl sm:text-2xl text-cf-text tracking-tight block">
+              <span className="cf-brand-title text-xl sm:text-2xl text-cf-text tracking-tight block truncate">
                 Cropfather
               </span>
               <span className="text-xs text-cf-muted font-medium block truncate">{sectionLabel}</span>
             </span>
           </Link>
 
-          <div className="hidden md:flex items-center gap-2.5 sm:gap-3.5">
-            {places.map(({ path: to, label, Icon }) => (
-              <button
-                key={to}
-                onClick={() => confirmLeave() && navigate(to)}
-                className="cf-btn-secondary px-3.5 py-2 rounded-xl text-sm flex items-center gap-2 cursor-pointer"
-                aria-label={label}
-              >
-                <Icon className="w-4 h-4 text-cf-primary" />
-                <span className="text-cf-text font-medium hidden sm:inline">{label}</span>
-              </button>
-            ))}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <nav className="hidden lg:flex items-center gap-2" aria-label={t('nav.places')}>
+            {places.map(({ path: to, label, Icon }) => {
+              const current = path === to;
+              return (
+                <button
+                  key={to}
+                  type="button"
+                  onClick={() => confirmLeave() && navigate(to)}
+                  className={`${current ? 'cf-btn-primary' : 'cf-btn-secondary'} px-3.5 py-2 rounded-xl text-sm flex items-center gap-2 cursor-pointer`}
+                  aria-label={label}
+                  aria-current={current ? 'page' : undefined}
+                >
+                  <Icon className={`w-4 h-4 ${current ? '' : 'text-cf-primary'}`} />
+                  <span className={`font-medium ${current ? '' : 'text-cf-text'}`}>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-            {!onProfile && (
-              <button
-                onClick={() => confirmLeave() && navigate('/profile')}
-                className="cf-btn-secondary px-3.5 py-2 rounded-xl text-sm flex items-center gap-2 cursor-pointer"
-              >
-                <UserIcon className="w-4 h-4 text-cf-primary" />
-                <span className="text-cf-text font-medium max-w-[140px] truncate">{displayName}</span>
-              </button>
-            )}
-
+          <div className="hidden lg:flex items-center gap-2.5">
             <LanguageToggle />
 
             <button
@@ -113,23 +104,24 @@ export const AppLayout: React.FC = () => {
             </button>
           </div>
 
-          <HeaderMenu labelOpen={t('common.openMenu')} labelClose={t('common.closeMenu')} closeKey={location.pathname}>
-            {places.map(({ path: to, label, Icon }) => (
-              <button
-                key={to}
-                onClick={() => confirmLeave() && navigate(to)}
-                className={headerMenuItem}
-              >
-                <Icon className="w-4 h-4 text-cf-primary" />
-                <span className="text-cf-text font-medium">{label}</span>
-              </button>
-            ))}
-            {!onProfile && (
-              <button onClick={() => confirmLeave() && navigate('/profile')} className={headerMenuItem}>
-                <UserIcon className="w-4 h-4 text-cf-primary" />
-                <span className="text-cf-text font-medium truncate">{displayName}</span>
-              </button>
-            )}
+          <HeaderMenu labelOpen={t('common.openMenu')} labelClose={t('common.closeMenu')} closeKey={location.pathname} hideFrom="lg">
+            <nav className="flex flex-col gap-2" aria-label={t('nav.places')}>
+              {places.map(({ path: to, label, Icon }) => {
+                const current = path === to;
+                return (
+                  <button
+                    key={to}
+                    type="button"
+                    onClick={() => confirmLeave() && navigate(to)}
+                    className={current ? 'cf-btn-primary w-full px-3.5 py-2.5 rounded-xl text-sm flex items-center gap-2 text-left cursor-pointer' : headerMenuItem}
+                    aria-current={current ? 'page' : undefined}
+                  >
+                    <Icon className={`w-4 h-4 ${current ? '' : 'text-cf-primary'}`} />
+                    <span className={`font-medium ${current ? '' : 'text-cf-text'}`}>{label}</span>
+                  </button>
+                );
+              })}
+            </nav>
             <div className="flex items-center justify-between gap-3 px-1">
               <span className="text-sm text-cf-muted">{t('common.language')}</span>
               <LanguageToggle />
@@ -142,6 +134,7 @@ export const AppLayout: React.FC = () => {
               <span className="font-medium">{isAnonymous ? t('layout.exitGuest') : t('layout.signOut')}</span>
             </button>
           </HeaderMenu>
+          </div>
         </div>
       </header>
 

@@ -42,6 +42,32 @@ export const GITHUB_NDVI_WAIT_MS = 25 * 60 * 1000;
 /** A GitHub model run still in predict or scoring after this is cancelled. */
 export const GITHUB_PREDICT_WAIT_MS = 60 * 60 * 1000;
 
+export interface PracticeItem {
+  name: string;
+  rate_kg_ha?: number | null;
+  dose_per_ha?: number | null;
+  unit?: string | null;
+  product_type?: string | null;
+}
+
+export interface PracticeGroup {
+  source?: string | null;
+  items?: PracticeItem[] | null;
+}
+
+export interface SubsidyLine {
+  code?: string | null;
+  kind?: string | null;
+  amount?: number | null;
+  replaces?: string[] | null;
+}
+
+export interface PredictionPractices {
+  seed?: PracticeGroup | null;
+  fertilizer?: PracticeGroup | null;
+  protection?: PracticeGroup | null;
+}
+
 /** One scored recommendation. type "mix" is the balanced choice. crop is a crop id. */
 export interface PredictionOption {
   type: string;
@@ -53,6 +79,10 @@ export interface PredictionOption {
   economics_eur_ha?: Record<string, number | string | boolean | null> | null;
   water?: Record<string, number | null> | null;
   nitrogen_kg_ha?: number | null;
+  nitrogen_source?: string | null;
+  nitrogen_answer?: string | null;
+  practices?: PredictionPractices | null;
+  subsidy_lines?: SubsidyLine[] | null;
   comments?: string[];
   warnings?: string[];
   also_best_for?: string[];
@@ -230,6 +260,35 @@ export function clearRunningPrediction(userId: string): void {
   } catch {
     // A blocked storage write still leaves this page able to leave the request.
   }
+}
+
+/** One finished prediction, newest first when listed for a field. */
+export interface FieldPrediction {
+  id: string;
+  createdAt: string;
+  results: PredictionResults;
+}
+
+/** Every finished prediction for one field, newest first. The page still shows only the latest. */
+export async function listFieldPredictions(fieldId: string): Promise<FieldPrediction[]> {
+  const { data, error } = await supabase
+    .from('prediction_runs')
+    .select('id, created_at, results')
+    .eq('field_id', fieldId)
+    .eq('status', 'done')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  const runs: FieldPrediction[] = [];
+  for (const row of data ?? []) {
+    const results = row.results;
+    if (!results || typeof results !== 'object' || Array.isArray(results)) continue;
+    runs.push({
+      id: row.id as string,
+      createdAt: row.created_at as string,
+      results: results as PredictionResults,
+    });
+  }
+  return runs;
 }
 
 /** Newest finished prediction for each field. The row stays in the database after the page is closed. */

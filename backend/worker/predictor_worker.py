@@ -158,7 +158,64 @@ def field_document(raw):
     return document
 
 
-def write_inputs(folder, row):
+def attach_season_inputs(rest, seasons):
+    """Add the seed, fertiliser and protection lines the farmer stored for these seasons.
+
+    A failed read leaves the seasons as they are. The model then uses the euro totals
+    and, where those are empty, a typical cost, without naming a product.
+    """
+    if not isinstance(seasons, list):
+        return []
+    ids = []
+    for season in seasons:
+        if not isinstance(season, dict):
+            continue
+        sid = season.get("season_id")
+        if isinstance(sid, bool):
+            continue
+        if isinstance(sid, int) or (isinstance(sid, str) and sid.isdigit()):
+            ids.append(str(int(sid)))
+    if not ids:
+        return seasons
+    query_ids = {"season_id": "in.(" + ",".join(ids) + ")"}
+    tables = {
+        "protections": (
+            "protection_applications",
+            "season_id,product_name,product_type,dose_per_ha,unit,price_eur_unit,target",
+        ),
+        "fertilizers": (
+            "fertilizer_applications",
+            "season_id,product_name,rate_kg_ha,price_eur_kg,n_pct",
+        ),
+        "seeds": (
+            "seed_applications",
+            "season_id,variety_name,rate_kg_ha,price_eur_kg,origin",
+        ),
+    }
+    grouped = {key: {} for key in tables}
+    try:
+        for key, (table, select) in tables.items():
+            rows = rest.request("GET", table, {**query_ids, "select": select}) or []
+            for item in rows:
+                if not isinstance(item, dict) or item.get("season_id") is None:
+                    continue
+                grouped[key].setdefault(int(item["season_id"]), []).append(item)
+    except (RuntimeError, TypeError, ValueError):
+        return seasons
+    for season in seasons:
+        if not isinstance(season, dict):
+            continue
+        try:
+            sid = int(season.get("season_id"))
+        except (TypeError, ValueError):
+            sid = None
+        season["protections"] = grouped["protections"].get(sid, [])
+        season["fertilizers"] = grouped["fertilizers"].get(sid, [])
+        season["seeds"] = grouped["seeds"].get(sid, [])
+    return seasons
+
+
+def write_inputs(folder, row, rest=None):
     general = row.get("farm_questionnaire")
     coords = row.get("coords")
     if not isinstance(general, dict):
@@ -168,6 +225,8 @@ def write_inputs(folder, row):
     seasons = row.get("seasons")
     if not isinstance(seasons, list):
         seasons = []
+    if rest is not None:
+        seasons = attach_season_inputs(rest, seasons)
     paths = {
         "general": folder / "general-info.json",
         "field": folder / "field-info.json",
@@ -237,7 +296,7 @@ def handle(rest, row):
     with tempfile.TemporaryDirectory(prefix="predict-") as folder:
         folder = Path(folder)
         try:
-            paths = write_inputs(folder, source)
+            paths = write_inputs(folder, source, rest)
         except Exception as err:
             finish(rest, run_id, failed(str(err)))
             print(f"  failed before the model: {err}", flush=True)

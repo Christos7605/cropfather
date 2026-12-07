@@ -414,12 +414,12 @@ const StatCard: React.FC<{ icon: React.ReactNode; tone: string; value: string; l
   value,
   label,
 }) => (
-  <div className="cf-glass-box p-5 sm:p-6 rounded-2xl flex items-center gap-4">
-    <div className={`inline-flex p-3 rounded-xl shrink-0 ${tone}`}>{icon}</div>
-    <div>
+  <div className="cf-glass-box p-5 sm:p-6 rounded-2xl min-w-0">
+    <div className="flex items-center gap-4">
+      <div className={`inline-flex p-3 rounded-xl shrink-0 ${tone}`}>{icon}</div>
       <p className="text-2xl sm:text-3xl font-semibold text-cf-text tabular-nums leading-tight">{value}</p>
-      <p className="text-xs sm:text-sm text-cf-muted mt-0.5">{label}</p>
     </div>
+    <p className="text-xs sm:text-sm text-cf-muted mt-3 leading-snug">{label}</p>
   </div>
 );
 

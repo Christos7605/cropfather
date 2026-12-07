@@ -278,6 +278,46 @@ export function suggestPeriod(
   return null;
 }
 
+/**
+ * The next usual window for a crop whose harvest is today or still ahead, skipping any window
+ * that overlaps a season already on the field. Null when the crop has no calendar or every
+ * coming window is taken.
+ */
+export function suggestComingPeriod(
+  crop: Crop | undefined,
+  seasons: Season[],
+  today = todayIso(),
+): { sown_on: string; harvested_on: string } | null {
+  if (!crop?.sowing_month || !crop.harvest_month) return null;
+  const spans = crop.sowing_month > crop.harvest_month;
+  const thisYear = Number(today.slice(0, 4));
+  for (let year = thisYear - 1; year <= thisYear + 3; year++) {
+    const sown_on = iso(year, crop.sowing_month, 1);
+    const harvested_on = iso(spans ? year + 1 : year, crop.harvest_month, 20);
+    if (harvested_on < today) continue;
+    if (daysBetween(sown_on, harvested_on) > MAX_SEASON_DAYS) continue;
+    if (!findOverlap(sown_on, harvested_on, seasons)) return { sown_on, harvested_on };
+  }
+  return null;
+}
+
+/** The season that blocks the next usual window, when every coming window overlaps one. */
+export function comingPeriodBlocker(crop: Crop | undefined, seasons: Season[], today = todayIso()): Season | null {
+  if (!crop?.sowing_month || !crop.harvest_month) return null;
+  const spans = crop.sowing_month > crop.harvest_month;
+  const thisYear = Number(today.slice(0, 4));
+  let blocker: Season | null = null;
+  for (let year = thisYear - 1; year <= thisYear + 3; year++) {
+    const sown_on = iso(year, crop.sowing_month, 1);
+    const harvested_on = iso(spans ? year + 1 : year, crop.harvest_month, 20);
+    if (harvested_on < today) continue;
+    const hit = findOverlap(sown_on, harvested_on, seasons);
+    if (!hit) return null;
+    blocker = blocker ?? hit;
+  }
+  return blocker;
+}
+
 // Fertilisers
 export type FertMethod = 'basal' | 'topdress' | 'fertigation' | 'foliar';
 export const FERT_METHODS: FertMethod[] = ['basal', 'topdress', 'fertigation', 'foliar'];

@@ -15,6 +15,7 @@ import {
   Pencil,
   Ruler,
   Sprout,
+  LineChart,
   Spline,
   Trash2,
   Waves,
@@ -57,18 +58,21 @@ import { SeasonsTab } from '../components/field/SeasonsTab';
 import { QuestionnaireTab } from '../components/field/QuestionnaireTab';
 import { WeatherPanel } from '../components/field/WeatherPanel';
 import { SeasonResultsCard } from '../components/field/SeasonResultsCard';
+import { FieldFootprint } from '../components/field/FieldFootprint';
+import { PredictionsTab } from '../components/field/PredictionsTab';
 
-// One field, everything about it: /fields/:fieldId?tab=overview|weather|history|questionnaire
+// One field, everything about it: /fields/:fieldId?tab=overview|weather|history|predictions|questionnaire
 // Drawing and choosing a water point need the big map, so those buttons open /map with the
 // field selected and the tool already started (?field=<id>&action=edit|water)
 
 const FieldsMap = lazy(() => import('../components/field/FieldsMap'));
 
-type Tab = 'overview' | 'weather' | 'history' | 'questionnaire';
+type Tab = 'overview' | 'weather' | 'history' | 'predictions' | 'questionnaire';
 const TABS: { id: Tab; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', icon: LandPlot },
   { id: 'weather', icon: CloudSun },
   { id: 'history', icon: Sprout },
+  { id: 'predictions', icon: LineChart },
   { id: 'questionnaire', icon: ClipboardList },
 ];
 
@@ -98,7 +102,10 @@ export const FieldPage: React.FC = () => {
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
   const rawTab = params.get('tab');
-  const tab: Tab = rawTab === 'weather' || rawTab === 'history' || rawTab === 'questionnaire' ? rawTab : 'overview';
+  const tab: Tab =
+    rawTab === 'weather' || rawTab === 'history' || rawTab === 'predictions' || rawTab === 'questionnaire'
+      ? rawTab
+      : 'overview';
 
   const load = useCallback(async () => {
     setState('loading');
@@ -234,10 +241,16 @@ export const FieldPage: React.FC = () => {
               )}
             </div>
           </div>
-          <Link to={mapLink} className={`${secondaryBtn} shrink-0 self-start md:self-auto`}>
-            <MapIcon className="w-4 h-4" />
-            {t('field.showOnMap')}
-          </Link>
+          <div className="flex flex-wrap gap-2 shrink-0 self-start md:self-auto">
+            <Link to={`/prediction/fields/${field.id}`} className="cf-btn-primary inline-flex px-4 py-2.5 rounded-xl text-sm items-center gap-2">
+              <Sprout className="w-4 h-4" />
+              {t('field.predict')}
+            </Link>
+            <Link to={mapLink} className={secondaryBtn}>
+              <MapIcon className="w-4 h-4" />
+              {t('field.showOnMap')}
+            </Link>
+          </div>
         </div>
 
         {/* Tabs: the grey baseline sits on the wrapper, outside the scrolling row (a scrolling
@@ -334,6 +347,7 @@ export const FieldPage: React.FC = () => {
             }
           />
         )}
+        {tab === 'predictions' && <PredictionsTab fieldId={field.id} crops={crops} />}
         {tab === 'questionnaire' && <QuestionnaireTab fieldId={field.id} />}
       </div>
     </div>
@@ -573,6 +587,7 @@ const Overview: React.FC<OverviewProps> = ({
         </div>
 
         <SeasonResultsCard fieldId={field.id} cropLabel={cropLabel} onOpenHistory={() => onOpenTab('history')} />
+        <FieldFootprint fieldId={field.id} areaHa={field.area_ha} cropLabel={cropLabel} />
       </div>
 
       {/* Right: what we know about it */}

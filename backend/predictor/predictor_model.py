@@ -16,7 +16,7 @@ SALINITY_DIR = Path(__file__).resolve().parent / "salinity"
 sys.path.insert(0, str(SALINITY_DIR))
 
 from predict import predict_field
-from economics import load_reference
+from economics import load_reference, started_seasons
 from scoring import build_recommendations, crop_keys, cycle_caution, model_id
 
 #---------------------------------------------------------------------------------------------#
@@ -174,8 +174,8 @@ def print_water(water, price, price_source):
               f"irrigation {w['net_mm']} mm = {w['gross_m3_ha']} m3/ha | {w['cost_eur_ha']} €/ha")
 
 #---------------------Economics------------------------#
-# Prices, yields and costs per crop: model_data/crop_profiles.json (the farmer's own figures override them,
-# inside scoring.py)
+# Prices, yields and costs: economics.py. A figure the farmer disclosed for that crop
+# is used (the mean of those seasons). An empty figure falls back to the reference.
 
 
 #---------------------------------------------------------------------------------------------#
@@ -269,6 +269,7 @@ def run_prediction(general_path, field_path, seasons_path, coords_path):
     crops = load_crops()
     catalogue = load_crops()                     # every crop, also the ones removed later
     farmer = load_farmer(general_path, field_path, seasons_path)
+    farmer["seasons"] = started_seasons(farmer.get("seasons") or [])
     field = load_field(coords_path)
     os.environ["PROGRESS_PREFIX"] = ""
     field_info = get_field_data(field["points"], field["end"])

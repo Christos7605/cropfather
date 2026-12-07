@@ -122,7 +122,7 @@ export const Home: React.FC = () => {
     <div className="cf-home min-h-screen flex flex-col justify-between selection:bg-cf-hero selection:text-cf-text">
       <header className={SITE_HEADER_CLASS}>
         <div className="w-full flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-3 group cursor-pointer min-w-0">
+          <Link to={user ? '/dashboard' : '/'} className="flex items-center gap-3 group cursor-pointer min-w-0">
             <BrandMark />
             <span className="cf-brand-title text-xl sm:text-2xl text-cf-text tracking-tight">
               Cropfather

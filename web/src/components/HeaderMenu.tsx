@@ -10,8 +10,10 @@ export const HeaderMenu: React.FC<{
   labelOpen: string;
   labelClose: string;
   closeKey?: string;
+  /** Hide the burger once the window is this wide. */
+  hideFrom?: 'md' | 'lg';
   children: React.ReactNode;
-}> = ({ labelOpen, labelClose, closeKey, children }) => {
+}> = ({ labelOpen, labelClose, closeKey, hideFrom = 'md', children }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
@@ -37,7 +39,7 @@ export const HeaderMenu: React.FC<{
   }, [open]);
 
   return (
-    <div ref={rootRef} className="md:hidden shrink-0">
+    <div ref={rootRef} className={`${hideFrom === 'lg' ? 'lg:hidden' : 'md:hidden'} shrink-0`}>
       <button
         type="button"
         className="cf-btn-secondary p-2 rounded-xl cursor-pointer"
