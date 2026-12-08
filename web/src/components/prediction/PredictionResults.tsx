@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ChevronDown } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import type { MessageKey } from '../../i18n/en';
 import { cropName, listCrops, type Crop } from '../../lib/seasons';
@@ -113,6 +114,211 @@ function ordered(options: PredictionOption[]): PredictionOption[] {
   return [...options].sort((a, b) => rank(a.type) - rank(b.type));
 }
 
+const BASIS_INPUTS = ['ece', 'ph', 'rain_annual', 'coldest', 'warmest', 'clay', 'drainage', 'frost', 'water_shortage', 'soil_test'] as const;
+
+const REMOVED_ORDER = ['farmer', 'season', 'ph', 'cold', 'heat', 'salinity'] as const;
+
+type BasisRow = { key: string; label: string; value: string };
+
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return null;
+}
+
+function near(value: number, target: number): boolean {
+  return Math.abs(value - target) < 1e-6;
+}
+
+function reasonCode(reason: string): (typeof REMOVED_ORDER)[number] | null {
+  const text = reason.trim().toLowerCase();
+  if (text.startsWith('excluded by the farmer')) return 'farmer';
+  if (text.startsWith('season ')) return 'season';
+  if (text.startsWith('soil ph')) return 'ph';
+  if (text.startsWith('coldest month')) return 'cold';
+  if (text.startsWith('warmest month')) return 'heat';
+  if (text.startsWith('salinity')) return 'salinity';
+  return null;
+}
+
+function formatBasisValue(
+  key: (typeof BASIS_INPUTS)[number],
+  value: unknown,
+  source: string,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+  locale: string,
+): string | null {
+  if (key === 'soil_test') {
+    if (source !== 'farmer' || typeof value !== 'boolean') return null;
+    return value ? t('prediction.detail.yes') : t('prediction.detail.no');
+  }
+  const amount = finiteNumber(value);
+  if (amount === null) return null;
+  if (key === 'ece') {
+    if (source === 'measured' && amount >= 0) {
+      return t('prediction.detail.basis.salinity', { value: num(amount, locale, 1) });
+    }
+    if (source !== 'farmer') return null;
+    if (near(amount, 1)) return t('fieldQuestionnaire.q.salinity.no');
+    if (near(amount, 3)) return t('fieldQuestionnaire.q.salinity.some');
+    if (near(amount, 6)) return t('fieldQuestionnaire.q.salinity.often');
+    return null;
+  }
+  if (key === 'ph') {
+    if ((source !== 'measured' && source !== 'estimated') || amount <= 0 || amount >= 14) return null;
+    return num(amount, locale, 1);
+  }
+  if (key === 'rain_annual') {
+    if ((source !== 'measured' && source !== 'estimated') || amount <= 0 || amount > 5000) return null;
+    return t('prediction.detail.mm', { value: num(amount, locale, 0) });
+  }
+  if (key === 'coldest' || key === 'warmest') {
+    if ((source !== 'measured' && source !== 'estimated') || amount < -40 || amount > 55) return null;
+    return t('prediction.detail.basis.celsius', { value: num(amount, locale, 1) });
+  }
+  if (key === 'clay') {
+    if ((source !== 'measured' && source !== 'estimated') || amount <= 0 || amount > 100) return null;
+    return t('prediction.detail.basis.percent', { value: num(amount, locale, 0) });
+  }
+  if (key === 'drainage') {
+    if (source !== 'farmer') return null;
+    if (near(amount, 1)) return t('fieldQuestionnaire.q.drainage.hours');
+    if (near(amount, 0.9)) return t('fieldQuestionnaire.q.drainage.day');
+    if (near(amount, 0.5)) return t('fieldQuestionnaire.q.drainage.days');
+    if (near(amount, 0.2)) return t('fieldQuestionnaire.q.drainage.weeks');
+    return null;
+  }
+  if (key === 'frost') {
+    if (source !== 'farmer') return null;
+    if (near(amount, 0)) return t('fieldQuestionnaire.q.frost.never');
+    if (near(amount, 0.6)) return t('fieldQuestionnaire.q.frost.sometimes');
+    if (near(amount, 1)) return t('fieldQuestionnaire.q.frost.often');
+    return null;
+  }
+  if (key === 'water_shortage') {
+    if (source !== 'farmer' || !Number.isInteger(amount) || amount < 1 || amount > 5) return null;
+    return t('prediction.detail.basis.ofFive', { value: String(amount) });
+  }
+  return null;
+}
+
+function basisRows(
+  inputs: PredictionResults['inputs'],
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+  locale: string,
+): { known: BasisRow[]; estimated: BasisRow[] } {
+  const known: BasisRow[] = [];
+  const estimated: BasisRow[] = [];
+  if (!inputs) return { known, estimated };
+  for (const key of BASIS_INPUTS) {
+    const stored = inputs[key];
+    if (!stored || typeof stored !== 'object') continue;
+    const source = stored.source;
+    if (source !== 'measured' && source !== 'farmer' && source !== 'estimated') continue;
+    const value = formatBasisValue(key, stored.value, source, t, locale);
+    if (!value) continue;
+    const row = { key, label: t(`prediction.detail.input.${key}`), value };
+    if (source === 'estimated') estimated.push(row);
+    else known.push(row);
+  }
+  return { known, estimated };
+}
+
+function removedGroups(
+  removed: PredictionResults['removed_by_pruning'],
+  label: (id: string | null | undefined) => string,
+): { code: (typeof REMOVED_ORDER)[number]; crops: string[] }[] {
+  if (!removed) return [];
+  const names = new Map<(typeof REMOVED_ORDER)[number], Set<string>>();
+  for (const [cropId, reasons] of Object.entries(removed)) {
+    if (!cropId || !Array.isArray(reasons)) continue;
+    const crop = label(cropId);
+    if (!crop || crop === label(null)) continue;
+    for (const reason of reasons) {
+      if (typeof reason !== 'string') continue;
+      const code = reasonCode(reason);
+      if (!code) continue;
+      const group = names.get(code) ?? new Set<string>();
+      group.add(crop);
+      names.set(code, group);
+    }
+  }
+  return REMOVED_ORDER.flatMap((code) => {
+    const crops = [...(names.get(code) ?? [])].sort((a, b) => a.localeCompare(b));
+    return crops.length > 0 ? [{ code, crops }] : [];
+  });
+}
+
+const FigureList: React.FC<{ title: string; rows: BasisRow[] }> = ({ title, rows }) => {
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium text-cf-muted">{title}</h3>
+      <ul className="space-y-1.5">
+        {rows.map((row) => (
+          <li key={row.key} className="flex items-baseline justify-between gap-3 text-sm">
+            <span className="text-cf-text">{row.label}</span>
+            <span className="text-cf-muted text-right">{row.value}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+const PredictionBasis: React.FC<{
+  results: PredictionResults | null;
+  label: (id: string | null | undefined) => string;
+  namesReady: boolean;
+  open: boolean;
+  onToggle: () => void;
+}> = ({ results, label, namesReady, open, onToggle }) => {
+  const { t, locale } = useLanguage();
+  const { known, estimated } = basisRows(results?.inputs, t, locale);
+  const groups = namesReady ? removedGroups(results?.removed_by_pruning, label) : [];
+  const removedKnown = namesReady && !!results?.removed_by_pruning;
+  const removedEmpty = removedKnown && Object.keys(results?.removed_by_pruning ?? {}).length === 0;
+  if (known.length === 0 && estimated.length === 0 && groups.length === 0 && !removedEmpty) return null;
+  return (
+    <section className="cf-glass-box rounded-2xl overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="w-full text-left px-5 py-4 sm:px-6 flex items-center gap-3 cursor-pointer"
+      >
+        <span className="min-w-0 flex-1 text-base font-semibold text-cf-text">{t('prediction.detail.basis.title')}</span>
+        <span className="shrink-0 flex items-center gap-1 text-xs font-medium text-cf-muted">
+          {open ? t('prediction.detail.fold.hide') : t('prediction.detail.fold.show')}
+          <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </span>
+      </button>
+      {open && (
+      <div className="px-5 pb-5 sm:px-6 space-y-5 border-t border-cf-border">
+      <FigureList title={t('prediction.detail.basis.yours')} rows={known} />
+      <FigureList title={t('prediction.detail.basis.estimated')} rows={estimated} />
+      {(groups.length > 0 || removedEmpty) && (
+        <div className={`space-y-3 ${known.length > 0 || estimated.length > 0 ? 'border-t border-cf-border/70 pt-4' : ''}`}>
+          <h3 className="text-sm font-medium text-cf-text">{t('prediction.detail.removed')}</h3>
+          {removedEmpty ? (
+            <p className="text-sm text-cf-muted leading-relaxed">{t('prediction.detail.basis.removedNone')}</p>
+          ) : (
+            <ul className="space-y-2">
+              {groups.map((group) => (
+                <li key={group.code} className="text-sm leading-relaxed">
+                  <span className="text-cf-text">{t(`prediction.detail.filter.${group.code}`)}</span>{' '}
+                  <span className="text-cf-muted">{group.crops.join(', ')}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      </div>
+      )}
+    </section>
+  );
+};
+
 function num(value: number, locale: string, digits: number): string {
   return value.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
@@ -120,6 +326,8 @@ function num(value: number, locale: string, digits: number): string {
 export const PredictionResultsView: React.FC<{ results: PredictionResults | null; fieldId?: string }> = ({ results, fieldId }) => {
   const { t, locale, language } = useLanguage();
   const [crops, setCrops] = useState<Crop[]>([]);
+  const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
+  const toggleCard = (type: string) => setOpenCards((current) => ({ ...current, [type]: !current[type] }));
 
   useEffect(() => {
     let cancelled = false;
@@ -181,19 +389,41 @@ export const PredictionResultsView: React.FC<{ results: PredictionResults | null
           )}
         </div>
       )}
-      {lead && <ChoiceCard option={lead} prominent label={label} fieldId={fieldId} />}
+      {lead && (
+        <ChoiceCard
+          option={lead}
+          prominent
+          label={label}
+          fieldId={fieldId}
+          open={openCards[lead.type] !== false}
+          onToggle={() => setOpenCards((current) => ({ ...current, [lead.type]: current[lead.type] === false }))}
+        />
+      )}
       {rest.length > 0 && (
-        <section className="cf-glass-box rounded-2xl" aria-label={t('prediction.detail.alternatives')}>
+        <section className="cf-glass-box rounded-2xl overflow-hidden" aria-label={t('prediction.detail.alternatives')}>
           <h2 className="px-5 pt-5 sm:px-6 text-base font-semibold text-cf-text">{t('prediction.detail.alternatives')}</h2>
           <ul className="divide-y divide-cf-primary/10">
             {rest.map((option) => (
-              <li key={option.type} className="px-5 py-5 sm:px-6">
-                <ChoiceCard option={option} label={label} fieldId={fieldId} />
+              <li key={option.type}>
+                <ChoiceCard
+                  option={option}
+                  label={label}
+                  fieldId={fieldId}
+                  open={openCards[option.type] === true}
+                  onToggle={() => toggleCard(option.type)}
+                />
               </li>
             ))}
           </ul>
         </section>
       )}
+      <PredictionBasis
+        results={results}
+        label={label}
+        namesReady={crops.length > 0}
+        open={openCards.basis === true}
+        onToggle={() => toggleCard('basis')}
+      />
     </div>
   );
 };
@@ -203,8 +433,10 @@ const ChoiceCard: React.FC<{
   prominent?: boolean;
   label: (id: string | null | undefined) => string;
   fieldId?: string;
-}> = ({ option, prominent = false, label, fieldId }) => {
-  const { t } = useLanguage();
+  open: boolean;
+  onToggle: () => void;
+}> = ({ option, prominent = false, label, fieldId, open, onToggle }) => {
+  const { t, locale } = useLanguage();
   const role = roleKey(option.type);
   const blank = option.crop == null;
   const stated = noticeText(option, t);
@@ -238,24 +470,51 @@ const ChoiceCard: React.FC<{
       )}
     </div>
   );
+  const overall = score(option.scores_pct?.overall, locale, t);
+  const analysis = (
+    <>
+      {body}
+      {!blank && <Metrics option={option} prominent={prominent} />}
+      {!blank && <DetailGrid option={option} />}
+      {!blank && fieldId && option.crop && <UseStrategy fieldId={fieldId} cropId={option.crop} option={option} label={label} />}
+    </>
+  );
+  const summary = (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className={`w-full text-left flex items-start gap-3 cursor-pointer ${prominent ? 'px-5 py-4 sm:px-6' : 'px-5 py-4 sm:px-6'}`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-cf-muted">{role ? t(role) : option.type}</span>
+        <span className="block text-base font-semibold text-cf-text">{blank ? (stated ?? t('prediction.noCrop')) : label(option.crop)}</span>
+        {overall && (
+          <span className="block text-sm text-cf-muted">{t('prediction.detail.score.overall')} {overall}</span>
+        )}
+      </span>
+      <span className="shrink-0 mt-0.5 flex items-center gap-1 text-xs font-medium text-cf-muted">
+        {open ? t('prediction.detail.fold.hide') : t('prediction.detail.fold.show')}
+        <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </span>
+    </button>
+  );
   if (!prominent) {
     return (
-      <div className="space-y-3">
-        {body}
-        {!blank && <Metrics option={option} />}
-        {!blank && <DetailGrid option={option} />}
-        {!blank && fieldId && option.crop && <UseStrategy fieldId={fieldId} cropId={option.crop} option={option} label={label} />}
+      <div>
+        {summary}
+        {open && <div className="px-5 pb-5 sm:px-6 space-y-3">{analysis}</div>}
       </div>
     );
   }
   return (
-    <article className="cf-glass-box rounded-2xl p-3 sm:p-4">
-      <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">
-        {body}
-        {!blank && <Metrics option={option} prominent />}
-        {!blank && <DetailGrid option={option} />}
-        {!blank && fieldId && option.crop && <UseStrategy fieldId={fieldId} cropId={option.crop} option={option} label={label} />}
-      </div>
+    <article className="cf-glass-box rounded-2xl overflow-hidden">
+      {summary}
+      {open && (
+        <div className="px-3 pb-3 sm:px-4 sm:pb-4">
+          <div className="rounded-xl bg-cf-hero px-5 py-6 sm:px-8 sm:py-8 space-y-5">{analysis}</div>
+        </div>
+      )}
     </article>
   );
 };

@@ -169,6 +169,20 @@ export const en = {
         heat: 'The warmest month is above the temperature it can survive.',
         salinity: 'The salinity would cut its yield too far.',
       },
+      fold: {
+        show: 'Details',
+        hide: 'Hide',
+      },
+      basis: {
+        title: 'Where these figures come from',
+        yours: 'Measured or from your answers',
+        estimated: 'Estimated',
+        removedNone: 'No crop was removed before scoring.',
+        ofFive: '{value} of 5',
+        celsius: '{value} °C',
+        salinity: '{value} dS/m',
+        percent: '{value}%',
+      },
       hint: {
         confidence: 'How much of this uses your answers and measurements, rather than estimates.',
         overall: 'Income, the land and the work, weighed together.',
