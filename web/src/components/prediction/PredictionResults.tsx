@@ -388,11 +388,13 @@ const Practices: React.FC<{ option: PredictionOption }> = ({ option }) => {
   const recorded = groups.filter((group) => (group.data?.items?.length ?? 0) > 0);
   const unnamed = groups.filter((group) => !(group.data?.items?.length ?? 0) && money[COST_FROM_FARMER[group.key]] === true);
   const typical = groups.filter((group) => !(group.data?.items?.length ?? 0) && money[COST_FROM_FARMER[group.key]] !== true);
+  const missing = typical.length > 0 || unnamed.length > 0;
   if (!recorded.length && !unnamed.length && !typical.length) return null;
+  const span = recorded.length > 0 && missing ? '' : 'sm:col-span-2';
   return (
     <>
       {recorded.length > 0 && (
-        <section className="min-w-0 rounded-xl border border-cf-border bg-cf-panel/70 px-4 py-3 space-y-2">
+        <section className={`min-w-0 rounded-xl border border-cf-border bg-cf-panel/70 px-4 py-3 space-y-2 ${span}`}>
           <h3 className="text-sm font-semibold text-cf-text">{t('prediction.detail.practices.recordedTitle')}</h3>
           {recorded.map((group) => {
             const items = group.data?.items ?? [];
@@ -412,8 +414,8 @@ const Practices: React.FC<{ option: PredictionOption }> = ({ option }) => {
           })}
         </section>
       )}
-      {(typical.length > 0 || unnamed.length > 0) && (
-        <section className="min-w-0 rounded-xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-4 py-3 space-y-2">
+      {missing && (
+        <section className={`min-w-0 rounded-xl border border-[#E3B55B]/50 bg-[#F3EBD6] px-4 py-3 space-y-2 ${span}`}>
           <h3 className="text-sm font-semibold text-cf-text">{t('prediction.detail.practices.missingTitle')}</h3>
           {typical.length > 0 && (
             <div className="space-y-1">

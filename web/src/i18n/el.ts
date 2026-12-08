@@ -1476,7 +1476,7 @@ export const el: Messages = {
       totalsCost: 'Σπόρος {seed} € + εργασία {work} € ανά στρέμμα · περίπου {field} € για ολόκληρο το χωράφι',
       summary: 'Σπόρος: {list}',
       summaryUnknown: 'Σπόρος: άγνωστη ποικιλία',
-      summaryKg: '{value} kg/str',
+      summaryKg: '{value} kg/στρέμμα',
     },
     // Input costs of a season (fertilisers, plant protection, contractor work)
     cost: {
@@ -1652,8 +1652,8 @@ export const el: Messages = {
       otherCostsDesc: 'Ενοίκιο, καύσιμα, μηχανήματα και ό,τι άλλο αυτής της περιόδου δεν έχει ήδη καταχωρηθεί.',
       otherCostsHint: 'Ανά στρέμμα. Μετράει στο καθαρό αποτέλεσμα.',
       otherCostsInvalid: 'Δώστε ποσό από 0 έως 2.000 € ανά στρέμμα.',
-      unitKgStremma: 'kg/str',
-      unitEurStremma: '€/str',
+      unitKgStremma: 'kg/στρέμμα',
+      unitEurStremma: '€/στρέμμα',
       resultTitle: 'Αποτέλεσμα σεζόν ανά στρέμμα',
       basis: {
         reported: 'Από τα δικά σας στοιχεία.',
@@ -1675,7 +1675,7 @@ export const el: Messages = {
       perStremma: '{value} € ανά στρέμμα',
       forField: '{value} € για ολόκληρο το χωράφι',
       marginNote: 'Έσοδα μείον τα έξοδα που καταγράφηκαν για τη σεζόν (λίπασματα, φυτοπροστασία, εργασίες τρίτων/εργολάβοι). Σπόροι, καύσιμα, άρδευση, ενοίκια και λοιπά έξοδα δεν έχουν καταχωρηθεί ακόμη, οπότε το καθαρό κέρδος είναι χαμηλότερο.',
-      chip: 'Αποτέλεσμα {value} €/str',
+      chip: 'Αποτέλεσμα {value} €/στρέμμα',
       invalid: {
         quantity: 'Εισάγετε ποσότητα μεταξύ 0 και 3.000 kg ανά στρέμμα.',
         moisture: 'Εισάγετε ποσοστό υγρασίας μεταξύ 0 και 90%.',
