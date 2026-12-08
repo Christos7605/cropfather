@@ -28,6 +28,12 @@ export const en = {
     },
   },
 
+  maintenance: {
+    title: 'The site is under maintenance',
+    body: 'Cropfather is temporarily unavailable. Please come back shortly.',
+    running: 'A prediction that has already started keeps running. Its result will be here when the site is back.',
+  },
+
   nav: {
     dashboard: 'Dashboard',
     profile: 'Profile',

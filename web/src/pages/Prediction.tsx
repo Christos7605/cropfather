@@ -9,16 +9,15 @@ import { isFarmQuestionnaireComplete, loadFarmResponse } from '../lib/questionna
 import { PAGE_SIZE, Pager, pageCount, pageSlice } from '../components/Pager';
 import {
   choosePrediction,
-  clearRunningPrediction,
   dispatchNdvi,
   loadDonePredictionIds,
-  loadPredictionRun,
-  loadRunningPrediction,
+  loadOpenPrediction,
+  PredictionBusyError,
   predictionWorkerLive,
   recordPredictionRequest,
-  saveRunningPrediction,
+  settleOpenPrediction,
   startPredictionRun,
-  type RunningPrediction,
+  type OpenPrediction,
 } from '../lib/prediction';
 
 export const Prediction: React.FC = () => {
@@ -29,7 +28,7 @@ export const Prediction: React.FC = () => {
 
   const [fields, setFields] = useState<FieldRecord[]>([]);
   const [farmReady, setFarmReady] = useState(false);
-  const [running, setRunning] = useState<RunningPrediction | null>(null);
+  const [running, setRunning] = useState<OpenPrediction | null>(null);
   const [saved, setSaved] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
   const [startingId, setStartingId] = useState<string | null>(null);
@@ -41,27 +40,17 @@ export const Prediction: React.FC = () => {
     if (!userId) return;
     let cancelled = false;
     setLoading(true);
-    Promise.all([listMyFields(), loadFarmResponse(), predictionWorkerLive(), loadDonePredictionIds()])
-      .then(async ([fieldList, farm, live, doneIds]) => {
+    Promise.all([listMyFields(), loadFarmResponse(), predictionWorkerLive(), loadDonePredictionIds(), loadOpenPrediction()])
+      .then(async ([fieldList, farm, live, doneIds, open]) => {
         if (cancelled) return;
-        const stored = loadRunningPrediction(userId);
-        let stillThere = stored && fieldList.some((field) => field.id === stored.fieldId) ? stored : null;
-        let stopped = false;
-        if (stillThere && !live) {
-          const row = await loadPredictionRun(stillThere.runId);
-          if (!cancelled && row && row.via !== 'github' && (row.status === 'ndvi' || row.status === 'running')) {
-            await choosePrediction(stillThere.runId, 'cancel').catch(() => undefined);
-            clearRunningPrediction(userId);
-            stillThere = null;
-            stopped = true;
-          }
-        }
+        const settled = open ? await settleOpenPrediction(open, live) : null;
         if (cancelled) return;
+        const waiting = open?.status === 'ndvi' || open?.status === 'running';
         setFields(fieldList);
         setFarmReady(isFarmQuestionnaireComplete(farm));
-        setRunning(stillThere);
+        setRunning(settled);
         setSaved(doneIds);
-        setWorkerDown(stopped);
+        setWorkerDown(!!open && !settled && waiting);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -74,6 +63,25 @@ export const Prediction: React.FC = () => {
       cancelled = true;
     };
   }, [userId, t]);
+
+  useEffect(() => {
+    if (!userId || loading) return;
+    let cancelled = false;
+    const refresh = () => {
+      loadOpenPrediction()
+        .then((open) => {
+          if (!cancelled) setRunning(open);
+        })
+        .catch(() => undefined);
+    };
+    const id = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [userId, loading]);
 
   const ha = (value: number | null) =>
     value == null ? '–' : value.toLocaleString(locale, { maximumFractionDigits: 2 });
@@ -98,9 +106,14 @@ export const Prediction: React.FC = () => {
           return;
         }
       }
-      saveRunningPrediction(userId, field.id, runId);
       navigate(`/prediction/fields/${field.id}`);
     } catch (err: unknown) {
+      if (err instanceof PredictionBusyError) {
+        const open = await loadOpenPrediction().catch(() => null);
+        setRunning(open);
+        setStartingId(null);
+        return;
+      }
       setError(describeError(err, t));
       setStartingId(null);
     }

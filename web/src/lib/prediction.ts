@@ -1,10 +1,8 @@
-// One running request per account, remembered in this browser until it is cancelled
-// or the four results are shown. NDVI and the model both follow prediction_runs.
+// One unfinished prediction per account. The row in prediction_runs is the lock,
+// so a second browser sees the same run. NDVI and the model both follow that row.
 // See docs/prediction-pipeline.md.
 
 import { supabase } from './supabase';
-
-const keyFor = (userId: string) => `fieldshift.prediction.${userId}`;
 
 /** Local calendar day as YYYY-MM-DD, the same shape as model_data.coords.end. */
 export function localDateStamp(now = new Date()): string {
@@ -152,6 +150,14 @@ export interface PredictionRun {
   created_at: string;
 }
 
+/** The account already has an unfinished prediction. The database rejected a second one. */
+export class PredictionBusyError extends Error {
+  constructor() {
+    super('prediction_busy');
+    this.name = 'PredictionBusyError';
+  }
+}
+
 /** Open a request. The terminal worker claims via=local. GitHub claims the one via=github row it was given. */
 export async function startPredictionRun(fieldId: string, via: PredictionVia): Promise<string> {
   const { data, error } = await supabase
@@ -159,7 +165,12 @@ export async function startPredictionRun(fieldId: string, via: PredictionVia): P
     .insert({ field_id: fieldId, status: 'ndvi', via })
     .select('id')
     .single();
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.code === '23505' || /prediction_runs_one_open_per_user/i.test(error.message)) {
+      throw new PredictionBusyError();
+    }
+    throw new Error(error.message);
+  }
   return data.id as string;
 }
 
@@ -221,45 +232,53 @@ export async function choosePrediction(runId: string, choice: 'cancel' | 'overri
 export const PREDICTION_KINDS = ['environment', 'financial', 'current', 'balanced'] as const;
 export type PredictionKind = (typeof PREDICTION_KINDS)[number];
 
-export interface RunningPrediction {
+/** Statuses that still occupy the account. done and cancelled do not. */
+const OPEN_PREDICTION_STATUSES = ['ndvi', 'running', 'needs_override', 'failed', 'predict', 'scoring'] as const;
+
+/** The account's unfinished prediction, from any browser. Null when the account is free. */
+export interface OpenPrediction {
   fieldId: string;
-  startedAt: string;
   runId: string;
+  status: PredictionStatus;
+  via: PredictionVia;
+  createdAt: string;
 }
 
-export function loadRunningPrediction(userId: string): RunningPrediction | null {
-  try {
-    const raw = window.localStorage.getItem(keyFor(userId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RunningPrediction>;
-    if (!parsed || typeof parsed.fieldId !== 'string' || !parsed.fieldId) return null;
-    if (typeof parsed.runId !== 'string' || !parsed.runId) return null;
-    return {
-      fieldId: parsed.fieldId,
-      runId: parsed.runId,
-      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
-    };
-  } catch {
-    return null;
-  }
+export async function loadOpenPrediction(): Promise<OpenPrediction | null> {
+  const { data, error } = await supabase
+    .from('prediction_runs')
+    .select('id, field_id, status, via, created_at')
+    .in('status', [...OPEN_PREDICTION_STATUSES])
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  return {
+    fieldId: data.field_id as string,
+    runId: data.id as string,
+    status: data.status as PredictionStatus,
+    via: (data.via as PredictionVia | null) ?? 'local',
+    createdAt: data.created_at as string,
+  };
 }
 
-export function saveRunningPrediction(userId: string, fieldId: string, runId: string): RunningPrediction {
-  const running: RunningPrediction = { fieldId, runId, startedAt: new Date().toISOString() };
+/**
+ * Close a vegetation check that can no longer finish: the local worker is gone,
+ * or a GitHub check has passed its wait. The model phase is left for the field page.
+ * Returns the row when it should keep blocking a new prediction.
+ */
+export async function settleOpenPrediction(row: OpenPrediction, workerLive: boolean): Promise<OpenPrediction | null> {
+  const waiting = row.status === 'ndvi' || row.status === 'running';
+  const dropLocal = waiting && row.via !== 'github' && !workerLive;
+  const dropGithub = waiting && row.via === 'github' && githubWaitExpired(row.createdAt);
+  if (!dropLocal && !dropGithub) return row;
   try {
-    window.localStorage.setItem(keyFor(userId), JSON.stringify(running));
+    await choosePrediction(row.runId, 'cancel');
   } catch {
-    // The choice still applies for this page load if storage is blocked.
+    return row;
   }
-  return running;
-}
-
-export function clearRunningPrediction(userId: string): void {
-  try {
-    window.localStorage.removeItem(keyFor(userId));
-  } catch {
-    // A blocked storage write still leaves this page able to leave the request.
-  }
+  return null;
 }
 
 /** One finished prediction, newest first when listed for a field. */

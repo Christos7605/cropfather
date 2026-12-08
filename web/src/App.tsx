@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ProtectedRoute, PublicOnlyRoute } from './components/ProtectedRoute';
+import { MaintenanceGate } from './components/MaintenanceGate';
 import { AppLayout } from './components/AppLayout';
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
@@ -25,6 +26,7 @@ export default function App() {
   return (
     <AuthProvider>
       <LanguageProvider>
+        <MaintenanceGate>
         <BrowserRouter>
           <Routes>
             {/* Public landing page */}
@@ -109,6 +111,7 @@ export default function App() {
           </Routes>
           <Analytics />
         </BrowserRouter>
+        </MaintenanceGate>
       </LanguageProvider>
     </AuthProvider>
   );

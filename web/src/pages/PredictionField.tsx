@@ -9,18 +9,17 @@ import { isFarmQuestionnaireComplete, loadFarmResponse } from '../lib/questionna
 import { PredictionResultsView } from '../components/prediction/PredictionResults';
 import {
   choosePrediction,
-  clearRunningPrediction,
   dispatchNdvi,
   dispatchPredict,
   githubPredictExpired,
   githubWaitExpired,
   loadLatestDoneRun,
+  loadOpenPrediction,
   loadPredictionRun,
-  loadRunningPrediction,
+  PredictionBusyError,
   predictionPredictorLive,
   predictionWorkerLive,
   recordPredictionRequest,
-  saveRunningPrediction,
   startPredictionRun,
   type PredictionProgress,
   type PredictionResults,
@@ -40,7 +39,7 @@ export const PredictionField: React.FC = () => {
 
   const [field, setField] = useState<FieldRecord | null>(null);
   const [reason, setReason] = useState<Gate | null>(null);
-  const [session, setSession] = useState<{ runId: string; live: boolean } | null>(null);
+  const [session, setSession] = useState<{ runId: string; live: boolean; model: boolean } | null>(null);
   const [canPredict, setCanPredict] = useState(false);
   const [elsewhere, setElsewhere] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -59,10 +58,15 @@ export const PredictionField: React.FC = () => {
         }
         const ready = isFarmQuestionnaireComplete(farm) && surveyProgress(match).state === 'done';
         setCanPredict(ready);
-        const running = loadRunningPrediction(userId);
+        const running = await loadOpenPrediction();
+        if (cancelled) return;
         setElsewhere(!!running && running.fieldId !== fieldId);
         if (running && running.fieldId === fieldId) {
-          setSession({ runId: running.runId, live: true });
+          setSession({
+            runId: running.runId,
+            live: true,
+            model: running.status === 'predict' || running.status === 'scoring',
+          });
           if (!isFarmQuestionnaireComplete(farm)) {
             setReason('farm');
             return;
@@ -77,7 +81,7 @@ export const PredictionField: React.FC = () => {
         const savedId = await loadLatestDoneRun(fieldId);
         if (cancelled) return;
         if (savedId) {
-          setSession({ runId: savedId, live: false });
+          setSession({ runId: savedId, live: false, model: false });
           setReason('ready');
           return;
         }
@@ -119,10 +123,10 @@ export const PredictionField: React.FC = () => {
         {reason === 'ready' && userId && session ? (
           <PredictionRun
             key={session.runId}
-            userId={userId}
             fieldId={fieldId}
             runId={session.runId}
             live={session.live}
+            model={session.model}
             name={name}
             canPredict={canPredict && !elsewhere && !starting}
             predicting={starting}
@@ -143,11 +147,24 @@ export const PredictionField: React.FC = () => {
                       return;
                     }
                   }
-                  saveRunningPrediction(userId, field.id, nextId);
                   setElsewhere(false);
-                  setSession({ runId: nextId, live: true });
+                  setSession({ runId: nextId, live: true, model: false });
                   setStarting(false);
-                } catch {
+                } catch (err: unknown) {
+                  if (err instanceof PredictionBusyError) {
+                    const open = await loadOpenPrediction().catch(() => null);
+                    if (open && open.fieldId === field.id) {
+                      setElsewhere(false);
+                      setSession({
+                        runId: open.runId,
+                        live: true,
+                        model: open.status === 'predict' || open.status === 'scoring',
+                      });
+                    } else if (open) {
+                      setElsewhere(true);
+                      setReason('other');
+                    }
+                  }
                   setStarting(false);
                 }
               })();
@@ -181,18 +198,18 @@ function formatObserved(iso: string | null, locale: string): string {
 }
 
 const PredictionRun: React.FC<{
-  userId: string;
   fieldId: string;
   runId: string;
   live: boolean;
+  model: boolean;
   name: string;
   canPredict: boolean;
   predicting: boolean;
   onPredictAgain: () => void;
-}> = ({ userId, fieldId, runId, live, name, canPredict, predicting, onPredictAgain }) => {
+}> = ({ fieldId, runId, live, model, name, canPredict, predicting, onPredictAgain }) => {
   const { t, locale } = useLanguage();
   const navigate = useNavigate();
-  const [phase, setPhase] = useState<Phase>(live ? 'ndvi' : 'done');
+  const [phase, setPhase] = useState<Phase>(live ? (model ? 'predict' : 'ndvi') : 'done');
   const [observedOn, setObservedOn] = useState<string | null>(null);
   const [results, setResults] = useState<PredictionResults | null>(null);
   const [savedReady, setSavedReady] = useState(live);
@@ -228,13 +245,11 @@ const PredictionRun: React.FC<{
           const waiting = row.status === 'ndvi' || row.status === 'running';
           if (waiting && row.via !== 'github' && !live) {
             void choosePrediction(runId, 'cancel').catch(() => undefined);
-            clearRunningPrediction(userId);
             setPhase('down');
             return;
           }
           if (waiting && row.via === 'github' && githubWaitExpired(row.created_at)) {
             void choosePrediction(runId, 'cancel').catch(() => undefined);
-            clearRunningPrediction(userId);
             setPhase('down');
             return;
           }
@@ -247,7 +262,6 @@ const PredictionRun: React.FC<{
             setPhase('predict');
           } else if (row.status === 'done') {
             setResults(row.results);
-            clearRunningPrediction(userId);
             setPhase('done');
           }
         })
@@ -261,14 +275,13 @@ const PredictionRun: React.FC<{
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [live, phase, runId, userId]);
+  }, [live, phase, runId]);
 
   useEffect(() => {
     if (!live || phase !== 'predict') return;
     let cancelled = false;
     const stop = (next: Phase) => {
       void choosePrediction(runId, 'cancel').catch(() => undefined);
-      clearRunningPrediction(userId);
       setPhase(next);
     };
     const tick = () => {
@@ -295,10 +308,8 @@ const PredictionRun: React.FC<{
             setPhase('modelFailed');
           } else if (row.status === 'done') {
             setResults(row.results);
-            clearRunningPrediction(userId);
             setPhase('done');
           } else if (row.status === 'cancelled') {
-            clearRunningPrediction(userId);
             navigate('/prediction');
           }
         })
@@ -312,7 +323,7 @@ const PredictionRun: React.FC<{
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [live, phase, runId, userId, navigate]);
+  }, [live, phase, runId, navigate]);
 
   const cancel = async () => {
     setChoosing(true);
@@ -324,7 +335,6 @@ const PredictionRun: React.FC<{
       setChoosing(false);
       return;
     }
-    clearRunningPrediction(userId);
     navigate('/prediction');
   };
 
