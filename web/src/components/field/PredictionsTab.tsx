@@ -51,7 +51,7 @@ export const PredictionsTab: React.FC<{ fieldId: string; crops: Crop[] }> = ({ f
       .then((rows) => {
         if (cancelled) return;
         setRuns(rows);
-        setOpenId(null);
+        setOpenId(rows[0]?.id ?? null);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -162,7 +162,7 @@ export const PredictionsTab: React.FC<{ fieldId: string; crops: Crop[] }> = ({ f
           pages={pageCount(runs.length, PAGE_SIZE)}
           onPage={(next) => {
             setPage(next);
-            setOpenId(null);
+            setOpenId(next === 1 ? runs[0]?.id ?? null : null);
           }}
         />
         </div>

@@ -293,7 +293,7 @@ const PredictionBasis: React.FC<{
         </span>
       </button>
       {open && (
-      <div className="px-5 pb-5 sm:px-6 space-y-5 border-t border-cf-border">
+      <div className="px-5 pt-5 pb-5 sm:px-6 space-y-5 border-t border-cf-border">
       <FigureList title={t('prediction.detail.basis.yours')} rows={known} />
       <FigureList title={t('prediction.detail.basis.estimated')} rows={estimated} />
       {(groups.length > 0 || removedEmpty) && (
